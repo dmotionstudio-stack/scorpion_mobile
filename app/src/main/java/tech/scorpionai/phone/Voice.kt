@@ -22,37 +22,74 @@ class Voice(
     private var ttsReady = false
     private var recognizer: SpeechRecognizer? = null
 
+    // Speaking while the answer is still being written: pieces (sentences) are queued as they are ready, and [whenIdle] runs once the
+    // stream is closed and everything queued has been said.
+    private var pending = 0
+    private var streamClosed = true
+    private var counter = 0
+    private var whenIdle: (() -> Unit)? = null
+
     init {
         tts = TextToSpeech(activity) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
-            if (ttsReady) tts?.language = Locale.getDefault()
+            if (ttsReady) {
+                tts?.language = Locale.getDefault()
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+
+                    override fun onDone(utteranceId: String?) {
+                        activity.runOnUiThread { pieceEnded() }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        activity.runOnUiThread { pieceEnded() }
+                    }
+                })
+            }
         }
     }
 
-    fun speak(text: String, whenDone: () -> Unit) {
+    /** Starts a spoken answer; pieces are added with [enqueue] and the answer is ended with [closeStream]. */
+    fun startStream(idle: () -> Unit) {
+        tts?.stop()
+        pending = 0
+        streamClosed = false
+        whenIdle = idle
+    }
+
+    fun enqueue(text: String) {
         val t = tts
-        val words = text.trim().take(3500)
-        if (t == null || !ttsReady || words.isEmpty()) {
-            whenDone()
-            return
+        // Marks of formatting are not read out.
+        val words = text.replace(Regex("[*_#`>|~]"), " ").replace(Regex("\\s+"), " ").trim().take(3500)
+        if (t == null || !ttsReady || words.isEmpty()) return
+        pending++
+        t.speak(words, TextToSpeech.QUEUE_ADD, null, "scorpion-${counter++}")
+    }
+
+    fun closeStream() {
+        streamClosed = true
+        maybeIdle()
+    }
+
+    private fun pieceEnded() {
+        if (pending > 0) pending--
+        maybeIdle()
+    }
+
+    private fun maybeIdle() {
+        if (streamClosed && pending <= 0) {
+            val cb = whenIdle
+            whenIdle = null
+            cb?.invoke()
         }
-        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-
-            override fun onDone(utteranceId: String?) {
-                activity.runOnUiThread { whenDone() }
-            }
-
-            @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                activity.runOnUiThread { whenDone() }
-            }
-        })
-        t.speak(words, TextToSpeech.QUEUE_FLUSH, null, "scorpion")
     }
 
     fun stopSpeaking() {
         tts?.stop()
+        pending = 0
+        streamClosed = true
+        whenIdle = null
     }
 
     fun listen() {

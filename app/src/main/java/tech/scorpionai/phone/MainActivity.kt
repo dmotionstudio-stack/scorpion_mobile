@@ -49,6 +49,9 @@ class MainActivity : Activity() {
     private var listening = false
     private var speaking = false
     private var speakNext = false
+    @Volatile
+    private var speakAloud = false
+    private var spokenTo = 0 // how much of the (cleaned) answer has been handed to the voice
     private var downloading: ModelInfo? = null
     @Volatile
     private var cancelDownload = false
@@ -212,8 +215,8 @@ class MainActivity : Activity() {
     private fun refreshOrb() {
         orb.state = when {
             listening -> OrbState.LISTENING
-            generating || modelLoading -> OrbState.THINKING
             speaking -> OrbState.SPEAKING
+            generating || modelLoading -> OrbState.THINKING
             else -> OrbState.IDLE
         }
     }
@@ -244,6 +247,13 @@ class MainActivity : Activity() {
         val view = addBubble("...", false)
         updateButtons()
 
+        speakAloud = speakNext && prefs.getBoolean("voice", true)
+        speakNext = false
+        spokenTo = 0
+        if (speakAloud) voice.startStream {
+            speaking = false
+            refreshOrb()
+        }
         val messages = buildMessages(path)
         val written = StringBuilder()
         val started = System.currentTimeMillis()
@@ -256,6 +266,10 @@ class MainActivity : Activity() {
                 emit = { piece ->
                     written.append(piece)
                     pieces++
+                    if (speakAloud) {
+                        val chunk = nextSpeech(Brain.clean(written.toString()), false)
+                        if (chunk != null) runOnUiThread { speakChunk(chunk) }
+                    }
                     val now = System.currentTimeMillis()
                     // The screen is updated about ten times a second, not for every word: each update costs time the model could use.
                     if (now - lastShown >= 100) {
@@ -273,7 +287,10 @@ class MainActivity : Activity() {
                     val finalText = Brain.clean(written.toString())
                     val seconds = (System.currentTimeMillis() - started) / 1000.0
                     val summary = if (pieces > 0) "Answered in %.0f s (%d tokens, %.1f per second)".format(seconds, pieces, pieces / seconds.coerceAtLeast(0.001)) else null
+                    val rest = if (speakAloud) nextSpeech(finalText, true) else null
                     runOnUiThread {
+                        if (rest != null) speakChunk(rest)
+                        if (speakAloud) voice.closeStream()
                         finishReply(view, finalText, problem)
                         if (summary != null) setStatus(summary)
                     }
@@ -291,17 +308,39 @@ class MainActivity : Activity() {
             history.add(Pair("assistant", text))
             saveChat()
         }
-        val aloud = speakNext && text.isNotEmpty() && prefs.getBoolean("voice", true)
-        speakNext = false
         updateButtons()
-        if (aloud) {
-            speaking = true
-            refreshOrb()
-            voice.speak(text) {
-                speaking = false
-                refreshOrb()
-            }
+    }
+
+    private fun speakChunk(chunk: String) {
+        speaking = true
+        refreshOrb()
+        voice.enqueue(chunk)
+    }
+
+    /**
+     * The next piece of the answer to say aloud: whole sentences once they are written (a long run without an ending is cut at a comma or
+     * a space), never a tiny piece (it sounds choppy), and everything that is left when [last]. null when nothing is ready yet.
+     */
+    private fun nextSpeech(text: String, last: Boolean): String? {
+        if (spokenTo >= text.length) return null
+        val rest = text.substring(spokenTo)
+        var cut = -1
+        for (i in rest.indices) {
+            val c = rest[i]
+            val ends = ((c == '.' || c == '!' || c == '?' || c == ':' || c == ';') && (i == rest.length - 1 || rest[i + 1].isWhitespace())) || c == '
+'
+            if (ends) cut = i + 1
         }
+        if (cut < 0 && rest.length > 140) {
+            val comma = rest.lastIndexOf(", ")
+            val space = rest.lastIndexOf(' ')
+            cut = if (comma > 40) comma + 1 else if (space > 40) space else -1
+        }
+        if (last) cut = rest.length
+        if (cut <= 0) return null
+        if (!last && cut < 25) return null
+        spokenTo += cut
+        return rest.substring(0, cut)
     }
 
     /** The system prompt and as much of the conversation as fits the model's memory (newest first). */
@@ -350,6 +389,7 @@ class MainActivity : Activity() {
             return
         }
         if (speaking) {
+            speakAloud = false
             voice.stopSpeaking()
             speaking = false
             refreshOrb()
