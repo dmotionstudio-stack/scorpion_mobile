@@ -21,3 +21,7 @@ Menu → *Orb screen* makes it fill the phone; *Look* switches between the orb a
 ## Where the APK comes from
 
 Each tag `android-v…` makes a GitHub release and, once the four Cloudflare R2 secrets (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`) are set in this repository, copies the APK to the website's bucket: scorpionai.tech/android offers it (a GitHub release holds files up to 2 GB; R2 has no such limit). See `docs/cloudflare-downloads.md` in the `scorpion` repository.
+
+## Type and colour
+
+The app is set in DM Serif Display (headings and the answers over the orb), IBM Plex Sans (reading) and IBM Plex Mono (labels and values), all under the SIL Open Font Licence: the font files and their licences are in app/src/main/assets/fonts/. There are six colour palettes (Ink, Paper, Moss, Dusk, Slate, Clay).

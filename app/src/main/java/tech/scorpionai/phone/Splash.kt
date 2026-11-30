@@ -1,49 +1,25 @@
 package tech.scorpionai.phone
 
-import android.animation.ValueAnimator
 import android.content.Context
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import kotlin.math.sin
 
-/** A glowing ball that swells in, then breathes. */
-private class GlowView(context: Context, private val accent: Int) : android.view.View(context) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    var grow = 0f // 0 to 1: the ball swelling in
-    var t = 0f // time, for the breathing
-
-    override fun onDraw(canvas: Canvas) {
-        val cx = width / 2f
-        val cy = height / 2f
-        val base = minOf(width, height) / 2f
-        val breathe = 1f + 0.05f * sin(t * 2f * Math.PI.toFloat())
-        val r = base * 0.45f * grow * breathe
-        if (r <= 1f) return
-        val halo = r * 2.4f
-        val clear = accent and 0x00FFFFFF
-        paint.shader = RadialGradient(cx, cy, halo, intArrayOf((accent and 0x00FFFFFF) or 0x66000000, clear), floatArrayOf(0.25f, 1f), Shader.TileMode.CLAMP)
-        canvas.drawCircle(cx, cy, halo, paint)
-        paint.shader = RadialGradient(cx - r * 0.25f, cy - r * 0.3f, r * 1.3f, intArrayOf(0xFFFFFFFF.toInt(), accent), null, Shader.TileMode.CLAMP)
-        canvas.drawCircle(cx, cy, r, paint)
-    }
-}
-
-/** The welcome when the app opens: the ball swells in, the name appears, then it all fades away. A tap skips it. */
+/**
+ * The welcome when the app opens: the name sets in large serif type, a line is drawn under it, and a small caption appears; then it all fades
+ * away. A tap skips it.
+ */
 class Splash(context: Context, private val p: Palette, private val whenDone: () -> Unit) : FrameLayout(context) {
-    private val glow = GlowView(context, p.accent)
     private val title = TextView(context)
-    private val tagline = TextView(context)
+    private val line = View(context)
+    private val caption = TextView(context)
     private var finished = false
-    private val breathing = ValueAnimator.ofFloat(0f, 1f)
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     init {
         setBackgroundColor(p.bg)
@@ -52,69 +28,45 @@ class Splash(context: Context, private val p: Palette, private val whenDone: () 
 
         val column = LinearLayout(context)
         column.orientation = LinearLayout.VERTICAL
-        column.gravity = Gravity.CENTER
-        val size = (context.resources.displayMetrics.density * 220).toInt()
-        column.addView(glow, LinearLayout.LayoutParams(size, size))
+        column.gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
 
-        title.text = "SCORPION"
-        title.textSize = 30f
-        title.letterSpacing = 0.9f
+        title.text = "Scorpion"
+        title.typeface = Fonts.display
+        title.textSize = 62f
         title.setTextColor(p.text)
         title.alpha = 0f
+        title.translationY = dp(14).toFloat()
         column.addView(title)
 
-        tagline.text = "Private AI that lives on your phone"
-        tagline.textSize = 14f
-        tagline.setTextColor(p.sub)
-        tagline.alpha = 0f
-        tagline.setPadding(0, (context.resources.displayMetrics.density * 8).toInt(), 0, 0)
-        column.addView(tagline)
+        line.setBackgroundColor(p.accent)
+        line.pivotX = 0f
+        line.scaleX = 0f
+        column.addView(line, LinearLayout.LayoutParams(dp(112), dp(2)).apply { topMargin = dp(10) })
+
+        caption.text = "PRIVATE AI, ON THIS PHONE"
+        caption.typeface = Fonts.mono
+        caption.textSize = 11f
+        caption.letterSpacing = 0.22f
+        caption.setTextColor(p.sub)
+        caption.alpha = 0f
+        column.addView(caption, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(18) })
 
         addView(column, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     fun play() {
-        breathing.duration = 2400
-        breathing.repeatCount = ValueAnimator.INFINITE
-        breathing.interpolator = LinearInterpolator()
-        breathing.addUpdateListener {
-            glow.t = it.animatedValue as Float
-            glow.invalidate()
-        }
-        breathing.start()
-
-        // The ball swells in.
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 900
-            interpolator = DecelerateInterpolator(2f)
-            addUpdateListener {
-                glow.grow = it.animatedValue as Float
-                glow.invalidate()
-            }
-            start()
-        }
-        // The name comes in, its letters drawing together.
-        ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 900
-            startDelay = 500
-            interpolator = DecelerateInterpolator(1.5f)
-            addUpdateListener {
-                val v = it.animatedValue as Float
-                title.alpha = v
-                title.letterSpacing = 0.9f - 0.65f * v
-            }
-            start()
-        }
-        tagline.animate().alpha(1f).setStartDelay(1100).setDuration(600).start()
-        postDelayed({ finish() }, 2400)
+        val ease = DecelerateInterpolator(1.8f)
+        title.animate().alpha(1f).translationY(0f).setDuration(750).setInterpolator(ease).start()
+        line.animate().scaleX(1f).setStartDelay(380).setDuration(700).setInterpolator(ease).start()
+        caption.animate().alpha(1f).setStartDelay(800).setDuration(600).start()
+        postDelayed({ finish() }, 2300)
     }
 
     private fun finish() {
         if (finished) return
         finished = true
         isClickable = false
-        animate().alpha(0f).setStartDelay(0).setDuration(450).withEndAction {
-            breathing.cancel()
+        animate().alpha(0f).setStartDelay(0).setDuration(420).withEndAction {
             (parent as? ViewGroup)?.removeView(this)
             whenDone()
         }.start()

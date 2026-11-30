@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -107,6 +108,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Fonts.load(this)
         store = ModelStore(this)
         prefs = getSharedPreferences("scorpion", MODE_PRIVATE)
         palette = Themes.byId(prefs.getString("theme", null))
@@ -140,6 +142,8 @@ class MainActivity : ComponentActivity() {
         }
         applyOrbColour()
         voice.setRate(prefs.getFloat("rate", 1f))
+        voice.setPitch(prefs.getFloat("pitch", 1f))
+        voice.useVoice(prefs.getString("tts_voice", null))
         wake = WakeWord(
             this,
             onWake = { rest -> heardWakeWord(rest) },
@@ -217,9 +221,11 @@ class MainActivity : ComponentActivity() {
         titles.setPadding(dp(8), 0, dp(8), 0)
         titleText = TextView(this)
         titleText.text = "Scorpion"
-        titleText.textSize = 22f
+        titleText.typeface = Fonts.display
+        titleText.textSize = 32f
         statusText = TextView(this)
-        statusText.textSize = 13f
+        statusText.typeface = Fonts.mono
+        statusText.textSize = 11f
         titles.addView(titleText)
         titles.addView(statusText)
         header.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -234,7 +240,9 @@ class MainActivity : ComponentActivity() {
         orbHolder = FrameLayout(this)
         orbHolder.addView(orb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         caption = TextView(this)
-        caption.textSize = 19f
+        caption.typeface = Fonts.display
+        caption.textSize = 23f
+        caption.setLineSpacing(0f, 1.1f)
         caption.gravity = Gravity.CENTER
         caption.maxLines = 7
         caption.setPadding(dp(24), dp(14), dp(24), dp(14))
@@ -268,6 +276,9 @@ class MainActivity : ComponentActivity() {
         bar.setPadding(dp(8), dp(4), dp(8), dp(8))
         input = EditText(this)
         input.hint = "Ask anything"
+        input.typeface = Fonts.body
+        input.textSize = 16f
+        input.setPadding(dp(14), dp(12), dp(14), dp(12))
         input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         input.maxLines = 4
         bar.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -301,15 +312,17 @@ class MainActivity : ComponentActivity() {
     private fun addBubble(text: String, mine: Boolean): TextView {
         val tv = TextView(this)
         tv.text = text
-        tv.textSize = 16f
+        tv.typeface = Fonts.body
+        tv.textSize = 16.5f
+        tv.setLineSpacing(0f, 1.18f)
         tv.tag = if (mine) "mine" else "bot"
         tv.setTextIsSelectable(true)
-        tv.setPadding(dp(14), dp(10), dp(14), dp(10))
+        if (mine) tv.setPadding(dp(14), dp(10), dp(14), dp(10)) else tv.setPadding(dp(16), dp(2), dp(8), dp(2))
         styleBubble(tv, mine)
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.gravity = if (mine) Gravity.END else Gravity.START
-        lp.topMargin = dp(6)
-        lp.bottomMargin = dp(6)
+        lp.topMargin = dp(10)
+        lp.bottomMargin = dp(10)
         if (mine) lp.marginStart = dp(48) else lp.marginEnd = dp(48)
         list.addView(tv, lp)
         scrollDown()
@@ -932,48 +945,47 @@ class MainActivity : ComponentActivity() {
         val orbColour = ORB_COLOURS.firstOrNull { it.second == orbColourSetting() }?.first ?: "Custom"
         showSheet(this, palette, "Scorpion") {
             section("Model")
-            row("Model", "Choose, download or switch the AI that runs on this phone", model, icon = "model", onClick = { openModels() })
+            row("Model", "Choose, download or switch the AI that runs on this phone", model, onClick = { openModels() })
             section("Appearance")
-            row("Theme", "The colours of the whole app", palette.name, icon = "palette", onClick = { openThemes() })
-            row("Orb look", "The 3D orb or the glowing humanoid", look, icon = "orb", onClick = { openLooks() })
-            row("Orb colour", null, orbColour, icon = "sliders", onClick = { openOrbColours() })
-            toggle("Orb screen", "The orb fills the phone; the menu and text box hide by themselves", orbFull, icon = "screen", onChange = { on -> setOrbFull(on) })
-            toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), icon = "hello", onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
+            row("Theme", "The colours of the whole app", palette.name, onClick = { openThemes() })
+            row("Orb look", "The 3D orb or the glowing humanoid", look, onClick = { openLooks() })
+            row("Orb colour", null, orbColour, onClick = { openOrbColours() })
+            toggle("Orb screen", "The orb fills the phone; the menu and text box hide by themselves", orbFull, onChange = { on -> setOrbFull(on) })
+            toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
             section("Voice")
             toggle(
                 "Always listening",
                 "Say \"Hey Scorpion\" or \"Scorpion\" to talk. Uses the phone's own speech recognition (nothing is sent away) while the app is open, and keeps the screen on",
                 prefs.getBoolean("wake", false),
-                icon = "wave",
                 onChange = { on -> if (!setWake(on)) close() },
             )
-            toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), icon = "speaker", onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
-            toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), icon = "mic", onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
-            row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), icon = "speed", onClick = { openSpeeds() })
+            toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
+            toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
+            row("Voice", "Which voice reads the answers", voiceLabel(), onClick = { openVoices() })
+            row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), onClick = { openSpeeds() })
+            row("Voice pitch", null, pitchName(prefs.getFloat("pitch", 1f)), onClick = { openPitches() })
             section("Camera")
             toggle(
                 "Face tracking",
                 "The orb looks at you. The camera is used only while the app is open; pictures are analysed on the phone, never stored or sent",
                 prefs.getBoolean("face", false),
-                icon = "face",
                 onChange = { on -> setFace(on) },
             )
-            toggle("Greet me when I appear", "Says hello when you come back after a minute away", prefs.getBoolean("greet", false), icon = "hello", onChange = { on -> prefs.edit().putBoolean("greet", on).apply() })
+            toggle("Greet me when I appear", "Says hello when you come back after a minute away", prefs.getBoolean("greet", false), onChange = { on -> prefs.edit().putBoolean("greet", on).apply() })
             toggle(
                 "Listen only when I look at it",
                 "With Always listening: it hears \"Hey Scorpion\" only while the camera sees your face (needs Face tracking). Fewer false wake-ups, less battery",
                 prefs.getBoolean("facegate", false),
-                icon = "wave",
                 onChange = { on ->
                     prefs.edit().putBoolean("facegate", on).apply()
                     syncWake()
                 },
             )
             section("Chat")
-            row("Clear the conversation", null, null, icon = "trash", onClick = { clearChat() })
+            row("Clear the conversation", null, null, onClick = { clearChat() })
             section("Help")
-            row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, icon = "orb", onClick = { openOrbDiagnostics() })
-            row("About Scorpion", "Version " + versionName(), null, icon = "info", onClick = { openAbout() })
+            row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
+            row("About Scorpion", "Version " + versionName(), null, onClick = { openAbout() })
         }
     }
 
@@ -1155,6 +1167,54 @@ class MainActivity : ComponentActivity() {
         else -> "Very fast"
     }
 
+    private fun voiceLabel(): String {
+        val name = prefs.getString("tts_voice", null) ?: return "Automatic"
+        val n = voice.choices().indexOfFirst { it.name == name }
+        return if (n >= 0) "Voice " + (n + 1) else "Automatic"
+    }
+
+    /** The voices installed on the phone for its language, best first: tapping one selects it and says a sentence in it. */
+    private fun openVoices() {
+        val choices = voice.choices()
+        showSheet(this, palette, "Voice") {
+            note("These are the voices installed on this phone. The ones marked very high or high quality sound the most natural. For the best sound install the full voice data: phone Settings, then System, Languages and input, Text-to-speech, and the settings of Google's speech services.")
+            section("Pick one")
+            row("Automatic", "The best installed voice for your language", if (prefs.getString("tts_voice", null) == null) "Selected" else null, keepOpen = true, onClick = {
+                prefs.edit().remove("tts_voice").apply()
+                voice.useVoice(null)
+                voice.sample()
+            })
+            for ((i, c) in choices.withIndex()) {
+                row("Voice " + (i + 1), c.label, if (prefs.getString("tts_voice", null) == c.name) "Selected" else null, keepOpen = true, onClick = {
+                    prefs.edit().putString("tts_voice", c.name).apply()
+                    voice.useVoice(c.name)
+                    voice.sample()
+                })
+            }
+            if (choices.isEmpty()) note("No voice data is installed for your language, or the phone has not finished loading its voices. Try again in a moment.")
+        }
+    }
+
+    private fun pitchName(p: Float): String = when {
+        p < 0.95f -> "Lower"
+        p < 1.05f -> "Natural"
+        else -> "Higher"
+    }
+
+    private fun openPitches() {
+        val current = prefs.getFloat("pitch", 1f)
+        showSheet(this, palette, "Voice pitch") {
+            section("How high")
+            for (v in listOf(0.88f, 1.0f, 1.12f)) {
+                row(pitchName(v), null, if (pitchName(v) == pitchName(current)) "Selected" else null, keepOpen = true, onClick = {
+                    prefs.edit().putFloat("pitch", v).apply()
+                    voice.setPitch(v)
+                    voice.sample()
+                })
+            }
+        }
+    }
+
     private fun openSpeeds() {
         val rate = prefs.getFloat("rate", 1f)
         showSheet(this, palette, "Voice speed") {
@@ -1179,6 +1239,7 @@ class MainActivity : ComponentActivity() {
         showSheet(this, palette, "About Scorpion") {
             note("The model runs on this phone with llama.cpp. Chats are kept only in this app, and the internet is used only to download a model you choose. Tap the orb to talk to it.")
             note("The orb and the humanoid are from Scorpion for desktop: the orb by Sagar Tamang (MIT licence), drawn with three.js (MIT licence).")
+            note("Type: DM Serif Display, IBM Plex Sans and IBM Plex Mono (SIL Open Font Licence; the licences are in the app's fonts folder).")
             note("Version " + versionName())
         }
     }
@@ -1264,6 +1325,11 @@ class MainActivity : ComponentActivity() {
         statusText.setTextColor(p.sub)
         input.setTextColor(p.text)
         input.setHintTextColor(p.sub)
+        val box = GradientDrawable()
+        box.cornerRadius = dp(3).toFloat()
+        box.setColor(Color.TRANSPARENT)
+        box.setStroke(dp(1), (p.sub and 0x00FFFFFF) or 0x66000000)
+        input.background = box
         styleButton(micFab, true)
         progress.progressTintList = ColorStateList.valueOf(p.accent)
         orb.setBackgroundColor(0xFF05070D.toInt()) // the orb is drawn with light: it always sits on a dark panel
@@ -1281,22 +1347,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** A flat, square-cornered button with a thin outline and small monospace capitals (filled with the accent when it is the main one). */
     private fun styleButton(b: Button, primary: Boolean) {
         val shape = GradientDrawable()
-        shape.cornerRadius = dp(22).toFloat()
-        shape.setColor(if (primary) palette.accent else palette.panel)
+        shape.cornerRadius = dp(2).toFloat()
+        shape.setColor(if (primary) palette.accent else Color.TRANSPARENT)
+        shape.setStroke(dp(1), if (primary) palette.accent else (palette.sub and 0x00FFFFFF) or 0x88000000.toInt())
         b.background = shape
+        b.typeface = Fonts.monoMedium
+        b.textSize = 12f
+        b.letterSpacing = 0.12f
         b.setTextColor(if (primary) palette.onAccent else palette.text)
-        b.isAllCaps = false
-        b.setPadding(dp(18), dp(8), dp(18), dp(8))
+        b.isAllCaps = true
+        b.minWidth = 0
+        b.minimumWidth = 0
+        b.setPadding(dp(16), dp(10), dp(16), dp(10))
     }
 
+    /** Your messages are boxed with a thin outline; the answers are plain text with a thin line of the accent colour at the left. */
     private fun styleBubble(tv: TextView, mine: Boolean) {
-        val shape = GradientDrawable()
-        shape.cornerRadius = dp(16).toFloat()
-        shape.setColor(if (mine) palette.mine else palette.bot)
-        tv.background = shape
+        tv.typeface = Fonts.body
         tv.setTextColor(palette.text)
+        if (mine) {
+            val shape = GradientDrawable()
+            shape.cornerRadius = dp(3).toFloat()
+            shape.setColor(palette.mine)
+            shape.setStroke(dp(1), (palette.sub and 0x00FFFFFF) or 0x44000000)
+            tv.background = shape
+        } else {
+            val rule = GradientDrawable()
+            rule.setColor(palette.accent)
+            val fill = GradientDrawable()
+            fill.setColor(palette.bg)
+            val layers = LayerDrawable(arrayOf(rule, fill))
+            layers.setLayerInset(1, dp(2), 0, 0, 0)
+            tv.background = layers
+        }
     }
 
     companion object {

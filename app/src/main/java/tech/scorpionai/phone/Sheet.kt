@@ -1,146 +1,156 @@
 package tech.scorpionai.phone
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
-import android.content.res.ColorStateList
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
-import android.view.animation.DecelerateInterpolator
+import android.view.WindowInsets
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Switch
 import android.widget.TextView
 
-/** Mixes two colours: [t] of [b] in [a]. */
-private fun mix(a: Int, b: Int, t: Float): Int {
-    fun ch(shift: Int) = (((a shr shift) and 255) * (1 - t) + ((b shr shift) and 255) * t).toInt().coerceIn(0, 255)
-    return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+/** A flat switch: a rectangular track with a square thumb, in the colours of the theme (the stock switch looks like every other app's). */
+class FlatSwitch(context: Context, private val p: Palette, checked: Boolean) : View(context) {
+    var isOn: Boolean = checked
+        private set
+    private var progress = if (checked) 1f else 0f
+    var onChange: (Boolean) -> Unit = {}
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val d = context.resources.displayMetrics.density
+
+    init {
+        isClickable = true
+        setOnClickListener { toggle() }
+    }
+
+    fun toggle() {
+        isOn = !isOn
+        ValueAnimator.ofFloat(progress, if (isOn) 1f else 0f).apply {
+            duration = 140
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        onChange(isOn)
+    }
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        setMeasuredDimension((46 * d).toInt(), (26 * d).toInt())
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val line = 1.5f * d
+        val track = RectF(line / 2, line / 2, w - line / 2, h - line / 2)
+        // The track: an outline, filled with the accent when it is on.
+        paint.style = Paint.Style.FILL
+        paint.color = if (progress > 0.5f) p.accent else Color.TRANSPARENT
+        canvas.drawRoundRect(track, 3 * d, 3 * d, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = line
+        paint.color = if (progress > 0.5f) p.accent else p.sub
+        canvas.drawRoundRect(track, 3 * d, 3 * d, paint)
+        // The thumb: a small square that slides.
+        val size = h - 8 * d
+        val left = 4 * d + (w - size - 8 * d) * progress
+        paint.style = Paint.Style.FILL
+        paint.color = if (progress > 0.5f) p.onAccent else p.sub
+        canvas.drawRoundRect(RectF(left, 4 * d, left + size, 4 * d + size), 2 * d, 2 * d, paint)
+    }
 }
 
 /**
- * The rows of a bottom sheet (the app's menu and its pickers): each group is a rounded card with a small heading above it; a row has a
- * coloured icon, a title with a line under it, and a value on the right.
+ * The rows of a page of the menu: numbered sections with a serif title, plain rows ruled by hairlines, a title with a line under it, and a value in
+ * monospace on the right. No cards, no icons.
  */
 class SheetBuilder(private val activity: Activity, private val p: Palette, private val dialog: Dialog) {
     val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
-    /** Where new rows go: the sheet itself, or a region of it that can be refilled (see [region] and [into]). */
+    /** Where new rows go: the page itself, or a region of it that can be refilled (see [region] and [into]). */
     private var target: LinearLayout = column
+    private var sections = 0
 
-    /** The card of the group being filled (null before the first section). */
-    private var card: LinearLayout? = null
-
-    /** The headings and cards, which slide in one after the other when the sheet opens. */
-    val animated = ArrayList<View>()
-
-    private val cardColour = mix(p.panel, p.text, 0.055f)
-    private val border = (p.sub and 0x00FFFFFF) or 0x30000000
-    private val pressed = (p.accent and 0x00FFFFFF) or 0x28000000
+    private val rule = (p.sub and 0x00FFFFFF) or 0x40000000
+    private val pressed = p.panel
 
     private fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
 
-    private fun holder(): LinearLayout = card ?: target
-
-    /** A part of the sheet whose rows can be replaced later (the list under a row of chips). */
+    /** A part of the page whose rows can be replaced later (the list under a row of tags). */
     fun region(): LinearLayout {
         val r = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         target.addView(r)
         return r
     }
 
-    /** Adds the rows made by [block] into [r] instead of at the end of the sheet. */
+    /** Adds the rows made by [block] into [r] instead of at the end of the page. */
     fun into(r: LinearLayout, block: SheetBuilder.() -> Unit) {
         val before = target
-        val beforeCard = card
         target = r
-        card = null
         try {
             block()
         } finally {
             target = before
-            card = beforeCard
         }
     }
 
-    /** A small heading that starts a group of rows, which sit together in one rounded card. */
+    private fun hairline(startMargin: Int = 0) {
+        val v = View(activity)
+        v.setBackgroundColor(rule)
+        target.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { marginStart = startMargin })
+    }
+
+    /** A section: its number, its name in serif italic, and a rule under it. */
     fun section(text: String) {
+        sections++
+        val line = LinearLayout(activity)
+        line.orientation = LinearLayout.HORIZONTAL
+        line.gravity = Gravity.BOTTOM
+        line.setPadding(dp(24), dp(30), dp(24), dp(10))
+        val n = TextView(activity)
+        n.text = "%02d".format(sections)
+        n.typeface = Fonts.mono
+        n.textSize = 12f
+        n.setTextColor(p.accent)
+        n.setPadding(0, 0, dp(12), dp(5))
         val t = TextView(activity)
-        t.text = text.uppercase()
-        t.textSize = 12f
-        t.letterSpacing = 0.12f
-        t.setTypeface(t.typeface, Typeface.BOLD)
-        t.setTextColor(p.sub)
-        t.setPadding(dp(26), dp(20), dp(20), dp(8))
-        target.addView(t)
-        val c = LinearLayout(activity)
-        c.orientation = LinearLayout.VERTICAL
-        val shape = GradientDrawable()
-        shape.cornerRadius = dp(18).toFloat()
-        shape.setColor(cardColour)
-        shape.setStroke(dp(1).coerceAtLeast(1), border)
-        c.background = shape
-        c.clipToOutline = true
-        target.addView(c, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(14), 0, dp(14), 0) })
-        card = c
-        animated.add(t)
-        animated.add(c)
+        t.text = text
+        t.typeface = Fonts.displayItalic
+        t.textSize = 24f
+        t.setTextColor(p.text)
+        line.addView(n)
+        line.addView(t)
+        target.addView(line)
+        hairline()
     }
 
     /** A line of explanation. */
     fun note(text: String) {
         val t = TextView(activity)
         t.text = text
+        t.typeface = Fonts.body
         t.textSize = 13f
+        t.setLineSpacing(0f, 1.15f)
         t.setTextColor(p.sub)
-        t.setPadding(dp(20), dp(6), dp(20), dp(8))
-        holder().addView(t)
-    }
-
-    private fun hairline(into: LinearLayout, startMargin: Int) {
-        if (into.childCount == 0) return
-        val v = View(activity)
-        v.setBackgroundColor(border)
-        into.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { marginStart = startMargin })
-    }
-
-    private fun pressFeedback(v: View) {
-        v.setOnTouchListener { view, e ->
-            when (e.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    view.setBackgroundColor(pressed)
-                    view.animate().scaleX(0.99f).scaleY(0.99f).setDuration(80).start()
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    view.background = null
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                }
-            }
-            false
-        }
-    }
-
-    private fun leading(row: LinearLayout, icon: String?, swatch: Int?) {
-        if (icon != null) {
-            row.addView(IconBadge(activity, icon), LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
-        } else if (swatch != null) {
-            // A round dot of the colour this row picks.
-            val dot = View(activity)
-            val shape = GradientDrawable()
-            shape.shape = GradientDrawable.OVAL
-            shape.setColor(swatch)
-            shape.setStroke(dp(1), border)
-            dot.background = shape
-            row.addView(dot, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(14) })
-        }
+        t.setPadding(dp(24), dp(12), dp(24), dp(6))
+        target.addView(t)
     }
 
     private fun texts(title: String, subtitle: String?): LinearLayout {
@@ -148,106 +158,119 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         col.orientation = LinearLayout.VERTICAL
         val t = TextView(activity)
         t.text = title
-        t.textSize = 16f
-        t.setTypeface(t.typeface, Typeface.BOLD)
+        t.typeface = Fonts.bodyMedium
+        t.textSize = 16.5f
         t.setTextColor(p.text)
         col.addView(t)
         if (subtitle != null) {
             val s = TextView(activity)
             s.text = subtitle
+            s.typeface = Fonts.body
             s.textSize = 13f
+            s.setLineSpacing(0f, 1.1f)
             s.setTextColor(p.sub)
-            s.setPadding(0, dp(2), 0, 0)
+            s.setPadding(0, dp(3), 0, 0)
             col.addView(s)
         }
         return col
     }
 
-    /** A tappable row: an icon, a title with a smaller line under it, and a value and an arrow on the right. The sheet closes first unless [keepOpen]. */
-    fun row(title: String, subtitle: String? = null, value: String? = null, keepOpen: Boolean = false, swatch: Int? = null, icon: String? = null, onClick: () -> Unit) {
-        val h = holder()
-        hairline(h, if (icon != null || swatch != null) dp(66) else dp(16))
+    private fun pressFeedback(v: View) {
+        v.setOnTouchListener { view, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> view.setBackgroundColor(pressed)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.background = null
+            }
+            false
+        }
+    }
+
+    /** A tappable row: a title with a smaller line under it, a value in monospace and an arrow on the right. The page closes first unless [keepOpen]. */
+    fun row(title: String, subtitle: String? = null, value: String? = null, keepOpen: Boolean = false, swatch: Int? = null, onClick: () -> Unit) {
         val row = LinearLayout(activity)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(dp(16), dp(12), dp(14), dp(12))
-        leading(row, icon, swatch)
+        row.setPadding(dp(24), dp(15), dp(20), dp(15))
+        if (swatch != null) {
+            // A square chip of the colour this row picks.
+            val chip = View(activity)
+            val shape = GradientDrawable()
+            shape.setColor(swatch)
+            shape.cornerRadius = dp(2).toFloat()
+            shape.setStroke(dp(1), rule)
+            chip.background = shape
+            row.addView(chip, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(16) })
+        }
         row.addView(texts(title, subtitle), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (value != null) {
             val v = TextView(activity)
             v.text = value
-            v.textSize = 14f
+            v.typeface = Fonts.mono
+            v.textSize = 12.5f
             v.setTextColor(p.accent)
-            v.setPadding(dp(10), 0, 0, 0)
+            v.setPadding(dp(12), 0, 0, 0)
             row.addView(v)
             val arrow = TextView(activity)
-            arrow.text = "›"
-            arrow.textSize = 22f
+            arrow.text = "→"
+            arrow.typeface = Fonts.mono
+            arrow.textSize = 14f
             arrow.setTextColor(p.sub)
-            arrow.setPadding(dp(6), 0, 0, 0)
+            arrow.setPadding(dp(8), 0, 0, 0)
             row.addView(arrow)
         }
         row.isClickable = true
         pressFeedback(row)
         row.setOnClickListener {
-            row.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             if (!keepOpen) dialog.dismiss()
             onClick()
         }
-        h.addView(row)
+        target.addView(row)
+        hairline(dp(24))
     }
 
-    /** A row with a switch. */
-    fun toggle(title: String, subtitle: String? = null, checked: Boolean, icon: String? = null, onChange: (Boolean) -> Unit) {
-        val h = holder()
-        hairline(h, if (icon != null) dp(66) else dp(16))
+    /** A row with a flat switch. */
+    fun toggle(title: String, subtitle: String? = null, checked: Boolean, onChange: (Boolean) -> Unit) {
         val row = LinearLayout(activity)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(dp(16), dp(10), dp(14), dp(10))
-        leading(row, icon, null)
+        row.setPadding(dp(24), dp(13), dp(20), dp(13))
         row.addView(texts(title, subtitle), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val sw = Switch(activity)
-        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        sw.trackTintList = ColorStateList(states, intArrayOf((p.accent and 0x00FFFFFF) or 0xB0000000.toInt(), (p.sub and 0x00FFFFFF) or 0x55000000))
-        sw.thumbTintList = ColorStateList(states, intArrayOf(p.accent, 0xFFFFFFFF.toInt()))
-        sw.isChecked = checked
-        sw.setOnCheckedChangeListener { v, on ->
-            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            onChange(on)
-        }
-        row.addView(sw)
+        val sw = FlatSwitch(activity, p, checked)
+        sw.onChange = onChange
+        row.addView(sw, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(14) })
         pressFeedback(row)
         row.setOnClickListener { sw.toggle() }
-        h.addView(row)
+        target.addView(row)
+        hairline(dp(24))
     }
 
-    /** A row of round buttons to pick a category from; the one named [selected] is lit. [onSelect] gets the name tapped. */
+    /** A row of tags to pick a category from, as flat labels; the one named [selected] is filled. [onSelect] gets the name tapped. */
     fun chips(labels: List<String>, selected: String, onSelect: (String) -> Unit) {
         val scroller = HorizontalScrollView(activity)
         scroller.isHorizontalScrollBarEnabled = false
         val line = LinearLayout(activity)
         line.orientation = LinearLayout.HORIZONTAL
-        line.setPadding(dp(14), dp(10), dp(14), dp(6))
+        line.setPadding(dp(24), dp(16), dp(24), dp(4))
         val views = ArrayList<TextView>()
         fun paint(current: String) {
             for (v in views) {
-                val on = v.text.toString() == current
+                val on = v.text.toString().equals(current, ignoreCase = true)
                 val shape = GradientDrawable()
-                shape.cornerRadius = dp(18).toFloat()
-                shape.setColor(if (on) p.accent else cardColour)
-                shape.setStroke(dp(1).coerceAtLeast(1), if (on) p.accent else border)
+                shape.cornerRadius = dp(2).toFloat()
+                shape.setColor(if (on) p.accent else Color.TRANSPARENT)
+                shape.setStroke(dp(1), if (on) p.accent else rule)
                 v.background = shape
                 v.setTextColor(if (on) p.onAccent else p.text)
             }
         }
         for (label in labels) {
             val t = TextView(activity)
-            t.text = label
-            t.textSize = 14f
-            t.setPadding(dp(14), dp(8), dp(14), dp(8))
+            t.text = label.uppercase()
+            t.typeface = Fonts.monoMedium
+            t.textSize = 11.5f
+            t.letterSpacing = 0.08f
+            t.setPadding(dp(12), dp(8), dp(12), dp(8))
             t.setOnClickListener {
-                t.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 paint(label)
                 onSelect(label)
             }
@@ -260,15 +283,15 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
     }
 
     fun divider() {
-        hairline(holder(), dp(16))
+        hairline(dp(24))
     }
 
     fun close() = dialog.dismiss()
 }
 
-/** Shows a sheet that slides up from the bottom, with rounded corners in the theme's colours; its groups then slide in one by one. */
+/** Shows a page of the menu: it fills the screen, with the title in serif and a Close at the top right. */
 fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuilder.() -> Unit): Dialog {
-    val dialog = Dialog(activity)
+    val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val density = activity.resources.displayMetrics.density
     fun dp(v: Int) = (v * density).toInt()
@@ -276,55 +299,60 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
     val builder = SheetBuilder(activity, p, dialog)
     builder.content()
 
-    val panel = LinearLayout(activity)
-    panel.orientation = LinearLayout.VERTICAL
-    val shape = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(mix(p.panel, p.text, 0.05f), p.panel))
-    val r = dp(28).toFloat()
-    shape.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-    shape.setStroke(dp(1).coerceAtLeast(1), (p.sub and 0x00FFFFFF) or 0x30000000)
-    panel.background = shape
+    val page = LinearLayout(activity)
+    page.orientation = LinearLayout.VERTICAL
+    page.setBackgroundColor(p.bg)
+    // Room for the status bar and the navigation bar (the page is drawn edge to edge).
+    page.setOnApplyWindowInsetsListener { v, insets ->
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+        } else {
+            @Suppress("DEPRECATION")
+            v.setPadding(insets.systemWindowInsetLeft, insets.systemWindowInsetTop, insets.systemWindowInsetRight, insets.systemWindowInsetBottom)
+        }
+        insets
+    }
 
-    val grip = View(activity)
-    val gripShape = GradientDrawable()
-    gripShape.cornerRadius = dp(2).toFloat()
-    gripShape.setColor((p.sub and 0x00FFFFFF) or 0x77000000)
-    grip.background = gripShape
-    panel.addView(grip, LinearLayout.LayoutParams(dp(42), dp(5)).apply {
-        gravity = Gravity.CENTER_HORIZONTAL
-        topMargin = dp(10)
-    })
-
+    val top = LinearLayout(activity)
+    top.orientation = LinearLayout.HORIZONTAL
+    top.gravity = Gravity.BOTTOM
+    top.setPadding(dp(24), dp(22), dp(24), dp(14))
     val heading = TextView(activity)
     heading.text = title
-    heading.textSize = 26f
-    heading.setTypeface(heading.typeface, Typeface.BOLD)
+    heading.typeface = Fonts.display
+    heading.textSize = 38f
     heading.setTextColor(p.text)
-    heading.setPadding(dp(24), dp(14), dp(20), dp(2))
-    panel.addView(heading)
+    top.addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+    val closeText = TextView(activity)
+    closeText.text = "CLOSE"
+    closeText.typeface = Fonts.monoMedium
+    closeText.textSize = 12f
+    closeText.letterSpacing = 0.12f
+    closeText.setTextColor(p.accent)
+    closeText.setPadding(dp(12), dp(12), 0, dp(12))
+    closeText.setOnClickListener { dialog.dismiss() }
+    top.addView(closeText)
+    page.addView(top)
+    val rule = View(activity)
+    rule.setBackgroundColor(p.text and 0x00FFFFFF or 0x66000000)
+    page.addView(rule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { setMargins(dp(24), 0, dp(24), 0) })
 
     val scroller = ScrollView(activity)
     scroller.addView(builder.column)
-    scroller.setPadding(0, 0, 0, dp(32))
+    scroller.setPadding(0, 0, 0, dp(40))
     scroller.clipToPadding = false
     scroller.isVerticalScrollBarEnabled = false
-    panel.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    page.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-    dialog.setContentView(panel)
+    dialog.setContentView(page)
     val w = dialog.window
     if (w != null) {
-        w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        w.setBackgroundDrawable(ColorDrawable(p.bg))
+        w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         w.setGravity(Gravity.BOTTOM)
-        w.setWindowAnimations(android.R.style.Animation_InputMethod)
-        w.setDimAmount(0.6f)
-    }
-    for (v in builder.animated) {
-        v.alpha = 0f
-        v.translationY = dp(22).toFloat()
+        w.setWindowAnimations(android.R.style.Animation_Activity)
     }
     dialog.show()
-    builder.animated.forEachIndexed { i, v ->
-        v.animate().alpha(1f).translationY(0f).setStartDelay(70L + i * 45L).setDuration(320).setInterpolator(DecelerateInterpolator(1.6f)).start()
-    }
     return dialog
 }

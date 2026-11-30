@@ -12,6 +12,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 
+/** A voice installed on the phone: [name] is what the engine calls it, [label] is what the person reads. */
+data class VoiceChoice(val name: String, val label: String, val quality: Int)
+
 /** Speaking and listening with the phone's own voice services (offline when the phone has its offline speech pack). */
 class Voice(
     private val activity: Activity,
@@ -28,6 +31,8 @@ class Voice(
     // Speaking while the answer is still being written: pieces (sentences) are queued as they are ready, and [whenIdle] runs once the
     // stream is closed and everything queued has been said.
     private var rate = 1f
+    private var pitch = 1f
+    private var chosen: String? = null // the name of the voice picked, or null: the best one installed
     private var pending = 0
     private var streamClosed = true
     private var counter = 0
@@ -45,15 +50,19 @@ class Voice(
             if (ttsReady) {
                 tts?.language = Locale.getDefault()
                 tts?.setSpeechRate(rate)
+                tts?.setPitch(pitch)
+                applyVoice()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
 
                     override fun onDone(utteranceId: String?) {
+                        if (utteranceId?.startsWith("scorpion-gap") == true) return // a pause between two pieces
                         activity.runOnUiThread { pieceEnded() }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
+                        if (utteranceId?.startsWith("scorpion-gap") == true) return
                         activity.runOnUiThread { pieceEnded() }
                     }
                 })
@@ -70,6 +79,78 @@ class Voice(
         tts?.setSpeechRate(r)
     }
 
+    /** How high it talks (1 is natural). */
+    fun setPitch(p: Float) {
+        pitch = p
+        tts?.setPitch(p)
+    }
+
+    private fun qualityWord(q: Int): String = when {
+        q >= android.speech.tts.Voice.QUALITY_VERY_HIGH -> "very high"
+        q >= android.speech.tts.Voice.QUALITY_HIGH -> "high"
+        q >= android.speech.tts.Voice.QUALITY_NORMAL -> "normal"
+        else -> "basic"
+    }
+
+    /** The voices installed for the phone's language that work without the internet, the most natural first. */
+    private fun usableVoices(): List<android.speech.tts.Voice> {
+        val t = tts ?: return emptyList()
+        val language = Locale.getDefault().language
+        return try {
+            (t.voices ?: emptySet())
+                .filter { it.locale.language == language && !it.isNetworkConnectionRequired && !it.features.contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED) }
+                .sortedWith(compareByDescending<android.speech.tts.Voice> { it.quality }.thenBy { it.latency }.thenBy { it.name })
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** What the person can pick from (see [useVoice]). */
+    fun choices(): List<VoiceChoice> = usableVoices().map {
+        VoiceChoice(it.name, qualityWord(it.quality) + " quality, " + it.locale.displayName, it.quality)
+    }
+
+    /** Uses the voice with this name, or the best installed one for null. */
+    fun useVoice(name: String?) {
+        chosen = name
+        applyVoice()
+    }
+
+    private fun applyVoice() {
+        if (!ttsReady) return
+        val all = usableVoices()
+        val v = (if (chosen == null) all.firstOrNull() else all.firstOrNull { it.name == chosen } ?: all.firstOrNull()) ?: return
+        try {
+            tts?.voice = v
+        } catch (_: Exception) { /* the voice stays as it was */ }
+    }
+
+    /** Says a short sentence in the voice as it is set now. */
+    fun sample() {
+        afterReady {
+            startStream({})
+            enqueue("Hello. This is how I sound. I can read your answers aloud, as they are written.")
+            closeStream()
+        }
+    }
+
+    /**
+     * Makes written text read like speech: no marks of formatting or pictures, links and short forms said in words, a spaced dash or a bracket as a
+     * small pause.
+     */
+    private fun humanize(raw: String): String {
+        var s = raw
+        s = s.replace(Regex("https?://\\S+"), "a link")
+        s = s.replace(Regex("[\\p{So}\\p{Cn}\\u200d\\ufe0f]"), " ")
+        s = s.replace(Regex("[*_#`>|~^]"), " ")
+        s = s.replace("e.g.", "for example").replace("i.e.", "that is").replace("vs.", "versus").replace("etc.", "and so on")
+        s = s.replace("&", " and ").replace("%", " percent")
+        s = s.replace(Regex("\\(([^)]{0,60})\\)"), ", $1,")
+        s = s.replace(Regex("\\s[-\\u2013\\u2014]\\s"), ", ")
+        s = s.replace(Regex("\\s+"), " ").replace(" ,", ",").replace(",,", ",").trim()
+        return s
+    }
+
     /** Starts a spoken answer; pieces are added with [enqueue] and the answer is ended with [closeStream]. */
     fun startStream(idle: () -> Unit) {
         tts?.stop()
@@ -80,11 +161,13 @@ class Voice(
 
     fun enqueue(text: String) {
         val t = tts
-        // Marks of formatting are not read out.
-        val words = text.replace(Regex("[*_#`>|~]"), " ").replace(Regex("\\s+"), " ").trim().take(3500)
+        val words = humanize(text).take(3500)
         if (t == null || !ttsReady || words.isEmpty()) return
         pending++
         t.speak(words, TextToSpeech.QUEUE_ADD, null, "scorpion-${counter++}")
+        // A short breath after each piece, longer after a full stop: speech that runs sentences together sounds like a machine.
+        val gap = if (words.endsWith(".") || words.endsWith("!") || words.endsWith("?")) 260L else 140L
+        t.playSilentUtterance(gap, TextToSpeech.QUEUE_ADD, "scorpion-gap-${counter++}")
     }
 
     fun closeStream() {
