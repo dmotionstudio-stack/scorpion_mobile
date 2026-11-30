@@ -73,6 +73,8 @@ class MainActivity : Activity() {
     private var spokenTo = 0 // how much of the (cleaned) answer has been handed to the voice
     private var orbFull = false // the orb screen: the orb fills the phone and the answer is shown under it
     private var orbProblems = 0 // how many problems the orb has reported (only the first are shown as a message)
+    private var intro: IntroPanel? = null // the introduction shown while a model is being installed
+    private var upgradeWaiting = false // the offer of a better model, waiting for the introduction to close
     private val ticker = Handler(Looper.getMainLooper())
     private val beat = object : Runnable {
         override fun run() {
@@ -605,6 +607,8 @@ class MainActivity : Activity() {
     private fun loadModel(file: File) {
         modelLoading = true
         setStatus("Loading ${file.name} ...")
+        intro?.setStatus("Loading the model ...")
+        intro?.setProgress(-1f)
         updateButtons()
         worker.execute {
             val ok = try { Brain.load(file.absolutePath) } catch (_: Throwable) { false }
@@ -613,16 +617,35 @@ class MainActivity : Activity() {
                 if (ok) {
                     prefs.edit().putString("model", file.absolutePath).apply()
                     setStatus("Ready: ${file.name.removeSuffix(".gguf")}, running on this phone")
+                    intro?.finished("Ready: " + file.name.removeSuffix(".gguf"))
                     if (file.name == builtIn().file && !prefs.getBoolean("offered", false)) {
                         prefs.edit().putBoolean("offered", true).apply()
-                        offerUpgrade()
+                        // (Not on top of the introduction: it is offered when that is closed.)
+                        if (intro != null) upgradeWaiting = true else offerUpgrade()
                     }
                 } else {
                     setStatus("That model could not be loaded. Try a smaller one.")
+                    intro?.failed("That model could not be loaded. Try a smaller one in the menu.")
                 }
                 updateButtons()
             }
         }
+    }
+
+    /** The introduction shown over the app while a model is installed: a few cards about the app, with the progress under them. */
+    private fun showIntro() {
+        if (intro != null) return
+        val panel = IntroPanel(this, palette) {
+            intro = null
+            if (upgradeWaiting) {
+                upgradeWaiting = false
+                offerUpgrade()
+            }
+        }
+        // Above the app, but under the welcome animation while that still plays.
+        frame.addView(panel, 1, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        panel.start()
+        intro = panel
     }
 
     private fun confirmDownload(m: ModelInfo) {
@@ -648,6 +671,9 @@ class MainActivity : Activity() {
         progress.progress = 0
         progress.visibility = View.VISIBLE
         setStatus("Downloading ${m.name} ...")
+        showIntro()
+        intro?.setStatus("Downloading " + m.name + " ...")
+        intro?.setProgress(0f)
         Thread {
             val problem = store.download(
                 m,
@@ -655,6 +681,8 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         progress.progress = (done * 1000 / total).toInt()
                         setStatus("Downloading ${m.name}: ${sizeText(done)} of ${sizeText(total)}")
+                        intro?.setStatus("Downloading " + m.name + ": " + sizeText(done) + " of " + sizeText(total))
+                        intro?.setProgress(done.toFloat() / total)
                     }
                 },
                 { cancelDownload },
@@ -662,7 +690,12 @@ class MainActivity : Activity() {
             runOnUiThread {
                 downloading = null
                 progress.visibility = View.GONE
-                if (problem == null) loadModel(store.fileFor(m)) else setStatus(problem)
+                if (problem == null) {
+                    loadModel(store.fileFor(m))
+                } else {
+                    setStatus(problem)
+                    intro?.failed(problem)
+                }
             }
         }.start()
     }
@@ -965,10 +998,16 @@ class MainActivity : Activity() {
         progress.progress = 0
         progress.visibility = View.VISIBLE
         setStatus("Getting the built-in model ready (first start only) ...")
+        showIntro()
+        intro?.setStatus("Getting the built-in model ready (first start only) ...")
+        intro?.setProgress(0f)
         updateButtons()
         Thread {
             val problem = store.extractBundled(m) { done ->
-                runOnUiThread { progress.progress = (done * 1000 / m.bytes).toInt() }
+                runOnUiThread {
+                    progress.progress = (done * 1000 / m.bytes).toInt()
+                    intro?.setProgress(done.toFloat() / m.bytes)
+                }
             }
             runOnUiThread {
                 progress.visibility = View.GONE
@@ -977,6 +1016,7 @@ class MainActivity : Activity() {
                     loadModel(store.fileFor(m))
                 } else {
                     setStatus(problem)
+                    intro?.failed(problem)
                     updateButtons()
                 }
             }
