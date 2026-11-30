@@ -246,20 +246,37 @@ class MainActivity : Activity() {
 
         val messages = buildMessages(path)
         val written = StringBuilder()
+        val started = System.currentTimeMillis()
+        var pieces = 0
+        var lastShown = 0L
+        setStatus("Thinking ...")
         worker.execute {
             Brain.reply(
                 messages,
                 emit = { piece ->
                     written.append(piece)
-                    val shown = Brain.clean(written.toString())
-                    runOnUiThread {
-                        view.text = if (shown.isEmpty()) "..." else shown
-                        scrollDown()
+                    pieces++
+                    val now = System.currentTimeMillis()
+                    // The screen is updated about ten times a second, not for every word: each update costs time the model could use.
+                    if (now - lastShown >= 100) {
+                        lastShown = now
+                        val shown = Brain.clean(written.toString())
+                        val rate = pieces * 1000.0 / (now - started).coerceAtLeast(1)
+                        runOnUiThread {
+                            view.text = if (shown.isEmpty()) "..." else shown
+                            setStatus("Answering: %.1f tokens per second".format(rate))
+                            scrollDown()
+                        }
                     }
                 },
                 finish = { problem ->
                     val finalText = Brain.clean(written.toString())
-                    runOnUiThread { finishReply(view, finalText, problem) }
+                    val seconds = (System.currentTimeMillis() - started) / 1000.0
+                    val summary = if (pieces > 0) "Answered in %.0f s (%d tokens, %.1f per second)".format(seconds, pieces, pieces / seconds.coerceAtLeast(0.001)) else null
+                    runOnUiThread {
+                        finishReply(view, finalText, problem)
+                        if (summary != null) setStatus(summary)
+                    }
                 },
             )
         }
@@ -293,7 +310,8 @@ class MainActivity : Activity() {
         var size = 0
         for (i in history.indices.reversed()) {
             size += history[i].second.length
-            if (size > 6000 && picked.isNotEmpty()) break
+            // Every answer starts by reading the whole conversation again, so a long one makes each answer slower: keep the recent part.
+            if (size > 2500 && picked.isNotEmpty()) break
             picked.add(0, history[i])
         }
         if (modelPath.contains("Qwen3", ignoreCase = true) && picked.isNotEmpty() && picked.last().first == "user") {

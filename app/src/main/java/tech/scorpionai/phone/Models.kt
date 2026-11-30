@@ -13,12 +13,12 @@ data class ModelInfo(val name: String, val note: String, val url: String, val by
 /** Models that run well on a phone with 8 GB of memory or more, all from their makers' own pages on Hugging Face. */
 val CATALOG = listOf(
     ModelInfo(
-        "Qwen3 4B", "best answers; for phones with 8 GB or more",
-        "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", 2497280256L, "Qwen3-4B-Q4_K_M.gguf",
+        "Qwen3 1.7B (fast)", "recommended: quick answers on this kind of phone",
+        "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf", 1107409472L, "Qwen3-1.7B-Q4_K_M.gguf",
     ),
     ModelInfo(
-        "Qwen3 1.7B", "faster, still capable",
-        "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q8_0.gguf", 1834426016L, "Qwen3-1.7B-Q8_0.gguf",
+        "Qwen3 4B", "best answers, but slower; for phones with 8 GB or more",
+        "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", 2497280256L, "Qwen3-4B-Q4_K_M.gguf",
     ),
     ModelInfo(
         "Qwen2.5 1.5B", "fastest, for older phones",
