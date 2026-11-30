@@ -45,7 +45,10 @@ object Brain {
      * background thread. [emit] gets each new piece of text; [finish] gets null when done or a message when something went wrong.
      */
     fun reply(messages: List<Pair<String, String>>, emit: (String) -> Unit, finish: (String?) -> Unit) {
-        val prompt = LlamaBridge.applyChatTemplate(messages, true) ?: chatMl(messages)
+        var prompt = LlamaBridge.applyChatTemplate(messages, true) ?: chatMl(messages)
+        // Qwen3.5 style templates end the prompt with an open "<think>": the model would write its reasoning first, which takes minutes on a
+        // phone. Closing it makes it answer straight away (the same as the template's own "no thinking" form).
+        if (prompt.trimEnd().endsWith("<think>")) prompt = prompt.trimEnd() + "\n\n</think>\n\n"
         var finished = false
         try {
             LlamaBridge.generateStream(prompt, object : GenStream {

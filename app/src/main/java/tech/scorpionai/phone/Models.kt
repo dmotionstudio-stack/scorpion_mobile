@@ -16,7 +16,10 @@ data class ModelInfo(
     val file: String,
     /** True for "abliterated" or "uncensored" models: the refusals they were trained with have been removed. */
     val uncensored: Boolean = false,
-)
+) {
+    /** The 9 billion parameter models: 5 GB and more, which a phone's processor runs slowly. */
+    val large: Boolean get() = bytes >= 4_500_000_000L
+}
 
 private const val HF = "https://huggingface.co/"
 
@@ -51,6 +54,43 @@ val CATALOG = listOf(
         "Llama 3.2 3B uncensored", "Meta's Llama 3.2 fine-tuned to not refuse",
         HF + "bartowski/Llama-3.2-3B-Instruct-uncensored-GGUF/resolve/main/Llama-3.2-3B-Instruct-uncensored-Q4_K_M.gguf", 2241003904L,
         "Llama-3.2-3B-Instruct-uncensored-Q4_K_M.gguf", true,
+    ),
+    // ---- 4 billion parameters, Qwen3.5 and DeepSeek V4 based
+    ModelInfo(
+        "DeepSeek V4 Pro on Qwen3.5 4B (uncensored)", "Qwen3.5 4B tuned on DeepSeek V4 Pro answers, heretic: no refusals",
+        HF + "mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-GGUF/resolve/main/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic.Q4_K_M.gguf", 2783449152L,
+        "DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic.Q4_K_M.gguf", true,
+    ),
+    ModelInfo(
+        "Huihui Qwen3.5 4B abliterated (uncensored)", "Qwen3.5 4B with the refusals removed",
+        HF + "mradermacher/Huihui-Qwen3.5-4B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf", 2707514688L,
+        "Huihui-Qwen3.5-4B-abliterated.Q4_K_M.gguf", true,
+    ),
+    // ---- 9 billion parameters: the best answers, but slow on a phone's processor, and they need a lot of memory
+    ModelInfo(
+        "Huihui Qwopus3.5 9B v3 abliterated (uncensored)", "9B, no refusals (the i1 quantization)",
+        HF + "mradermacher/Huihui-Qwopus3.5-9B-v3-abliterated-i1-GGUF/resolve/main/Huihui-Qwopus3.5-9B-v3-abliterated.i1-IQ4_NL.gguf", 5418211552L,
+        "Huihui-Qwopus3.5-9B-v3-abliterated.i1-IQ4_NL.gguf", true,
+    ),
+    ModelInfo(
+        "Qwen3.5 9B The Defiant Fable heretic MTP (uncensored)", "9B, no refusals, IQ4_NL, the one from Scorpion for desktop",
+        HF + "DavidAU/Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-NEO-IMATRIX-MAX-MTP-GGUF/resolve/main/Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-MTP-IQ4_NL.gguf", 6755547360L,
+        "Qwen3.5-9B-The-Defiant-Fable-Uncnr-Heretic-NEO-MAX-MTP-IQ4_NL.gguf", true,
+    ),
+    ModelInfo(
+        "Huihui Qwen3.5 9B abliterated (uncensored)", "9B, no refusals",
+        HF + "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF/resolve/main/Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", 5627045248L,
+        "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", true,
+    ),
+    ModelInfo(
+        "DeepSeek V4.1 Flash 1017 on Qwen 9B", "9B tuned on DeepSeek V4.1 Flash answers",
+        HF + "Jackrong/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-GGUF/resolve/main/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Q4_K_M.gguf", 5780090880L,
+        "DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Q4_K_M.gguf",
+    ),
+    ModelInfo(
+        "DeepSeek V4 Flash on Qwen3.5 9B", "9B tuned on DeepSeek V4 Flash answers",
+        HF + "Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF/resolve/main/Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf", 5629105408L,
+        "Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
     ),
     ModelInfo(
         "Qwen3 1.7B (fast)", "recommended: quick answers on this kind of phone",

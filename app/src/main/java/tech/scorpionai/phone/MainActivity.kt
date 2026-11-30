@@ -432,7 +432,8 @@ class MainActivity : Activity() {
             picked.add(0, history[i])
         }
         // (The 2507 "Instruct" versions have no thinking phase, so they need no switch.)
-        if (modelPath.contains("Qwen3", ignoreCase = true) && !modelPath.contains("2507") && picked.isNotEmpty() && picked.last().first == "user") {
+        // (Qwen3.5 models turn their thinking off differently: Brain.reply skips it.)
+        if (modelPath.contains("Qwen3", ignoreCase = true) && !modelPath.contains("Qwen3.5", ignoreCase = true) && !modelPath.contains("2507") && picked.isNotEmpty() && picked.last().first == "user") {
             // Qwen3 can "think" for a long time first: on a phone, answer straight away.
             picked[picked.size - 1] = Pair("user", picked.last().second + " /no_think")
         }
@@ -515,9 +516,10 @@ class MainActivity : Activity() {
             .setTitle("Download ${m.name}?")
             .setMessage(
                 "${sizeText(m.bytes)} from huggingface.co. Use Wi-Fi. This is the only time Scorpion uses the internet; after it, chats and answers stay on the phone." +
+                    (fitNote(m, phone)?.let { "\n\nOn this phone (${phone.summary}) it is $it." } ?: "") +
                     if (m.uncensored) "\n\nThis model has had its refusals removed: it will answer almost anything, including things you may find offensive, and it can be wrong or unsafe. You are responsible for how you use it." else "",
             )
-            .setPositiveButton("Download") { _, _ -> startDownload(m) }
+            .setPositiveButton(if (tooBig(m, phone)) "Download anyway" else "Download") { _, _ -> startDownload(m) }
             .setNegativeButton("Not now", null)
             .show()
     }
@@ -621,11 +623,15 @@ class MainActivity : Activity() {
             if (best != null && best.file != rec.file) modelRow(best, current, "Best answers this phone can hold (slower)")
             section("Other models")
             for (m in CATALOG) {
-                if (!m.uncensored && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
+                if (!m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
             }
             section("Uncensored (refusals removed)")
             for (m in CATALOG) {
-                if (m.uncensored) modelRow(m, current, null)
+                if (m.uncensored && !m.large) modelRow(m, current, null)
+            }
+            section("Large, 9 billion parameters (the best answers, slow on a phone)")
+            for (m in CATALOG) {
+                if (m.large) modelRow(m, current, null)
             }
             val known = CATALOG.map { it.file }.toSet()
             val own = store.installed().filter { it.name !in known }
@@ -648,7 +654,8 @@ class MainActivity : Activity() {
             store.isInstalled(m) -> "Use"
             else -> "Download"
         }
-        row(m.name, (why ?: m.note) + " - " + sizeText(m.bytes), state, onClick = {
+        val fit = fitNote(m, phone)
+        row(m.name, (why ?: m.note) + " - " + sizeText(m.bytes) + (if (fit != null) " - $fit" else ""), state, onClick = {
             if (store.isInstalled(m)) loadModel(store.fileFor(m)) else confirmDownload(m)
         })
     }
