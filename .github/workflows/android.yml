@@ -75,6 +75,26 @@ jobs:
           curl -fL --retry 4 --retry-delay 5 -o app/libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
           ls -l app/libs
 
+      # The natural voice that comes with the app (Kokoro, 132 MB download, about 150 MB unpacked): fetched here and packed into the APK.
+      - name: Cache the built-in natural voice
+        id: voice
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/neural
+          key: builtin-voice-kokoro-int8-multi-lang-v1_0
+
+      - name: Fetch the built-in natural voice
+        if: steps.voice.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p app/src/main/assets/neural/kokoro
+          curl -fL --retry 4 --retry-delay 5 -o /tmp/kokoro.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2"
+          tar -xjf /tmp/kokoro.tar.bz2 --strip-components=1 -C app/src/main/assets/neural/kokoro --wildcards '*/model.int8.onnx' '*/voices.bin' '*/tokens.txt' '*/lexicon-us-en.txt' '*/lexicon-gb-en.txt'
+          ls -l app/src/main/assets/neural/kokoro
+
+      - name: Check the built-in natural voice
+        run: |
+          for f in model.int8.onnx voices.bin tokens.txt lexicon-us-en.txt lexicon-gb-en.txt; do test -s app/src/main/assets/neural/kokoro/$f || { echo "::error::natural voice file missing: $f"; exit 1; }; done
+
       - name: Version
         id: ver
         run: |

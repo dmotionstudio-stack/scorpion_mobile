@@ -38,7 +38,7 @@ android {
 
     androidResources {
         // The model that comes with the app is stored as it is (it is already packed tight), which also makes it quick to copy out.
-        noCompress += listOf("gguf")
+        noCompress += listOf("gguf", "onnx", "bin")
     }
 }
 

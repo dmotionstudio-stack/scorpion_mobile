@@ -82,6 +82,32 @@ class NeuralVoice(private val context: Context) {
 
     fun installed(): Boolean = WANTED.all { File(dir, it).exists() }
 
+    /** Copies the voice that comes inside the app to the phone's storage (once). Null when done, or a message. */
+    fun extractBundled(): String? {
+        if (installed()) return null
+        val part = File(context.filesDir, "neural/kokoro.part")
+        part.deleteRecursively()
+        part.mkdirs()
+        return try {
+            for (name in WANTED) {
+                context.assets.open("neural/kokoro/$name").use { input -> File(part, name).outputStream().use { out -> input.copyTo(out) } }
+            }
+            dir.deleteRecursively()
+            dir.parentFile?.mkdirs()
+            if (part.renameTo(dir)) null else "The voice could not be saved."
+        } catch (e: Exception) {
+            part.deleteRecursively()
+            e.message ?: "The voice that comes with the app could not be unpacked."
+        }
+    }
+
+    /** Whether this app came with the voice inside it. */
+    fun bundled(): Boolean = try {
+        context.assets.list("neural/kokoro")?.contains("model.int8.onnx") == true
+    } catch (_: Exception) {
+        false
+    }
+
     /** Downloads the model and unpacks the files that are needed as it comes. Null when done, or a message. */
     fun install(onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean): String? {
         val part = File(context.filesDir, "neural/kokoro.part")
