@@ -1,0 +1,13 @@
+# Scorpion for Android
+
+Scorpion's chat, voice and orb for Android phones. The AI model runs on the phone itself (llama.cpp through the Llamatik library), so chats and answers stay on the phone. The only time the app uses the internet is to download a model you choose, after showing you its size.
+
+- **Chat** with a local model, answers streaming in, with a Stop button.
+- **Voice**: tap the orb or Talk to speak; answers can be read aloud with the phone's own voice.
+- **Models** (Menu → Models): Qwen3 4B (2.5 GB, best answers for phones with 8 GB or more), Qwen3 1.7B, Qwen2.5 1.5B, or any `.gguf` file on the phone.
+
+## Build
+
+The APK is built by GitHub Actions (`.github/workflows/android.yml`): every push makes a downloadable build artifact, and a tag like `android-v0.1.0` publishes it as a GitHub release. To build on your own computer you need JDK 17, the Android SDK (platform 35) and Gradle 8.14: `gradle assembleDebug`.
+
+Written for a POCO X6 5G (Snapdragon 7s Gen 2, 12 GB). The desktop app and Scorpion OS live in the main `scorpion` repository.
