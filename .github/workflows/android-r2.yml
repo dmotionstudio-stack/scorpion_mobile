@@ -1,0 +1,44 @@
+name: Copy the Android app to R2
+
+# Copies the APK of a release that already exists on GitHub to the website's Cloudflare R2 bucket, without building anything again. Run it by hand
+# (Actions -> Copy the Android app to R2 -> Run workflow, with the version, for example 0.1.6), or push a change to .github/r2-copy.txt (the
+# version it holds is copied). The Android workflow does the same copy at the end of a release build.
+on:
+  push:
+    paths: ['.github/r2-copy.txt']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'The version to copy, for example 0.1.6'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Which version
+        id: v
+        run: |
+          v="${{ inputs.version }}"
+          [ -n "$v" ] || v="$(tr -d '[:space:]' < .github/r2-copy.txt)"
+          echo "name=$v" >> "$GITHUB_OUTPUT"
+          echo "::notice title=R2 copy::version $v"
+
+      - name: Download the APK from the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release download "android-v${{ steps.v.outputs.name }}" --repo "$GITHUB_REPOSITORY" --pattern '*.apk' --pattern 'SHA256SUMS-android' --dir out
+
+      - name: Copy it to Cloudflare R2
+        run: bash scripts/copy-to-r2.sh "${{ steps.v.outputs.name }}" out
