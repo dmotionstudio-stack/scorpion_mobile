@@ -14,6 +14,7 @@ import android.widget.TextView
  * away. A tap skips it.
  */
 class Splash(context: Context, private val p: Palette, private val whenDone: () -> Unit) : FrameLayout(context) {
+    private val mark = LogoView(context, p)
     private val title = TextView(context)
     private val line = View(context)
     private val caption = TextView(context)
@@ -29,6 +30,11 @@ class Splash(context: Context, private val p: Palette, private val whenDone: () 
         val column = LinearLayout(context)
         column.orientation = LinearLayout.VERTICAL
         column.gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
+
+        mark.alpha = 0f
+        mark.scaleX = 0.8f
+        mark.scaleY = 0.8f
+        column.addView(mark, LinearLayout.LayoutParams(dp(96), dp(96)).apply { bottomMargin = dp(18) })
 
         title.text = "Scorpion"
         title.typeface = Fonts.display
@@ -56,6 +62,7 @@ class Splash(context: Context, private val p: Palette, private val whenDone: () 
 
     fun play() {
         val ease = DecelerateInterpolator(1.8f)
+        mark.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(650).setInterpolator(ease).start()
         title.animate().alpha(1f).translationY(0f).setDuration(750).setInterpolator(ease).start()
         line.animate().scaleX(1f).setStartDelay(380).setDuration(700).setInterpolator(ease).start()
         caption.animate().alpha(1f).setStartDelay(800).setDuration(600).start()

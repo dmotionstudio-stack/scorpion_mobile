@@ -88,7 +88,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
     private var target: LinearLayout = column
     private var sections = 0
 
-    private val rule = (p.sub and 0x00FFFFFF) or 0x40000000
+    private val rule = p.line
     private val pressed = p.panel
 
     private fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
@@ -128,7 +128,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         n.text = "%02d".format(sections)
         n.typeface = Fonts.mono
         n.textSize = 12f
-        n.setTextColor(p.accent)
+        n.setTextColor(p.accentText)
         n.setPadding(0, 0, dp(12), dp(5))
         val t = TextView(activity)
         t.text = text
@@ -207,7 +207,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
             v.text = value
             v.typeface = Fonts.mono
             v.textSize = 12.5f
-            v.setTextColor(p.accent)
+            v.setTextColor(p.accentText)
             v.setPadding(dp(12), 0, 0, 0)
             row.addView(v)
             val arrow = TextView(activity)
@@ -329,7 +329,7 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
     closeText.typeface = Fonts.monoMedium
     closeText.textSize = 12f
     closeText.letterSpacing = 0.12f
-    closeText.setTextColor(p.accent)
+    closeText.setTextColor(p.accentText)
     closeText.setPadding(dp(12), dp(12), 0, dp(12))
     closeText.setOnClickListener { dialog.dismiss() }
     top.addView(closeText)

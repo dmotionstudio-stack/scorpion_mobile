@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var frame: FrameLayout
     private lateinit var root: LinearLayout
     private lateinit var titleText: TextView
+    private lateinit var logo: LogoView
     private lateinit var menuBtn: Button
     private lateinit var orb: OrbWeb
     private lateinit var header: LinearLayout
@@ -216,9 +217,11 @@ class MainActivity : ComponentActivity() {
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dp(12), dp(8), dp(12), dp(4))
+        logo = LogoView(this, palette)
+        header.addView(logo, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(4) })
         val titles = LinearLayout(this)
         titles.orientation = LinearLayout.VERTICAL
-        titles.setPadding(dp(8), 0, dp(8), 0)
+        titles.setPadding(dp(10), 0, dp(8), 0)
         titleText = TextView(this)
         titleText.text = "Scorpion"
         titleText.typeface = Fonts.display
@@ -1322,6 +1325,7 @@ class MainActivity : ComponentActivity() {
         val p = palette
         root.setBackgroundColor(p.bg)
         titleText.setTextColor(p.text)
+        logo.setPalette(p)
         statusText.setTextColor(p.sub)
         input.setTextColor(p.text)
         input.setHintTextColor(p.sub)

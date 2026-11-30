@@ -103,14 +103,15 @@ class IntroPanel(context: Context, private val p: Palette, private val whenClose
 
         val column = LinearLayout(context)
         column.orientation = LinearLayout.VERTICAL
-        column.setPadding(dp(28), dp(64), dp(28), dp(40))
+        column.setPadding(dp(28), dp(56), dp(28), dp(40))
 
+        column.addView(LogoView(context, p), LinearLayout.LayoutParams(dp(52), dp(52)).apply { bottomMargin = dp(18) })
         val heading = TextView(context)
         heading.text = "WELCOME TO SCORPION"
         heading.typeface = Fonts.monoMedium
         heading.textSize = 11.5f
         heading.letterSpacing = 0.2f
-        heading.setTextColor(p.accent)
+        heading.setTextColor(p.accentText)
         column.addView(heading)
 
         cardBox.orientation = LinearLayout.VERTICAL
