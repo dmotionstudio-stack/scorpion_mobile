@@ -16,6 +16,7 @@ class Voice(
     private val onPartial: (String) -> Unit,
     private val onHeard: (String) -> Unit,
     private val onListening: (Boolean) -> Unit,
+    private val onLevel: (Float) -> Unit,
     private val onProblem: (String) -> Unit,
 ) {
     private var tts: TextToSpeech? = null
@@ -103,7 +104,9 @@ class Voice(
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) // the voice level moves the orb
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}

@@ -11,3 +11,9 @@ Scorpion's chat, voice and orb for Android phones. The AI model runs on the phon
 The APK is built by GitHub Actions (`.github/workflows/android.yml`): every push makes a downloadable build artifact, and a tag like `android-v0.1.0` publishes it as a GitHub release. To build on your own computer you need JDK 17, the Android SDK (platform 35) and Gradle 8.14: `gradle assembleDebug`.
 
 Written for a POCO X6 5G (Snapdragon 7s Gen 2, 12 GB). The desktop app and Scorpion OS live in the main `scorpion` repository.
+
+## The orb and the humanoid
+
+The orb screen is the same 3D orb and humanoid as Scorpion for desktop: `app/src/main/assets/orb/` holds `orb.js` and `humanoid.js` copied from the `scorpion` repository (`src/renderer/`) with the three.js files they need, drawn in a web view. The page is served from the app's own files and every other address is blocked, so the orb never uses the network. Orb by Sagar Tamang (MIT licence) and three.js (MIT licence): both licences are in `assets/orb/licenses/`. When the desktop orb changes, copy the two files over again.
+
+Menu → *Orb screen* makes it fill the phone; *Look* switches between the orb and the humanoid; *Colour* changes the accent.

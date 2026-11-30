@@ -10,6 +10,8 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -32,7 +34,8 @@ class MainActivity : Activity() {
     private lateinit var store: ModelStore
     private lateinit var voice: Voice
     private lateinit var prefs: SharedPreferences
-    private lateinit var orb: OrbView
+    private lateinit var orb: OrbWeb
+    private lateinit var caption: TextView
     private lateinit var statusText: TextView
     private lateinit var list: LinearLayout
     private lateinit var scroll: ScrollView
@@ -52,6 +55,19 @@ class MainActivity : Activity() {
     @Volatile
     private var speakAloud = false
     private var spokenTo = 0 // how much of the (cleaned) answer has been handed to the voice
+    private var orbFull = false // the orb screen: the orb fills the phone and the answer is shown under it
+    private val ticker = Handler(Looper.getMainLooper())
+    private val beat = object : Runnable {
+        override fun run() {
+            // While it speaks the orb beats (the phone gives no level for its own voice); while listening the level comes from the microphone.
+            when (orb.state) {
+                OrbState.SPEAKING -> orb.level = (0.4 + 0.35 * Math.sin(System.currentTimeMillis() / 90.0) + 0.15 * Math.random()).toFloat().coerceIn(0f, 1f)
+                OrbState.LISTENING -> {}
+                else -> if (orb.level != 0f) orb.level = 0f
+            }
+            ticker.postDelayed(this, 70)
+        }
+    }
     private var downloading: ModelInfo? = null
     @Volatile
     private var cancelDownload = false
@@ -68,6 +84,7 @@ class MainActivity : Activity() {
             onPartial = { s ->
                 input.setText(s)
                 input.setSelection(s.length)
+                if (orbFull) caption.text = s
             },
             onHeard = { s ->
                 input.setText("")
@@ -79,8 +96,12 @@ class MainActivity : Activity() {
                 micBtn.text = if (on) "Stop" else "Talk"
                 refreshOrb()
             },
+            onLevel = { v -> if (orb.state == OrbState.LISTENING) orb.level = v },
             onProblem = { msg -> toast(msg) },
         )
+        orb.look = prefs.getString("look", "classic") ?: "classic"
+        orb.accent = prefs.getString("accent", "#6C8CFF") ?: "#6C8CFF"
+        ticker.post(beat)
         loadChat()
         if (history.isEmpty()) {
             addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. Open Menu, then Models, to download a model once (use Wi-Fi); after that nothing needs the internet.", false)
@@ -90,9 +111,21 @@ class MainActivity : Activity() {
         updateButtons()
     }
 
+    override fun onPause() {
+        orb.pause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        orb.resume()
+    }
+
     override fun onDestroy() {
+        ticker.removeCallbacksAndMessages(null)
         voice.close()
         Brain.stop()
+        orb.destroy()
         super.onDestroy()
     }
 
@@ -119,9 +152,6 @@ class MainActivity : Activity() {
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dp(12), dp(8), dp(12), dp(4))
-        orb = OrbView(this)
-        orb.setOnClickListener { micClicked() }
-        header.addView(orb, LinearLayout.LayoutParams(dp(84), dp(84)))
         val titles = LinearLayout(this)
         titles.orientation = LinearLayout.VERTICAL
         titles.setPadding(dp(8), 0, dp(8), 0)
@@ -140,6 +170,18 @@ class MainActivity : Activity() {
         menu.setOnClickListener { showMenu() }
         header.addView(menu)
         root.addView(header)
+
+        // The orb (or the humanoid): small above the chat, or filling the phone in the orb screen. Tap it to talk.
+        orb = OrbWeb(this) { micClicked() }
+        root.addView(orb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
+        caption = TextView(this)
+        caption.textSize = 18f
+        caption.gravity = Gravity.CENTER
+        caption.maxLines = 7
+        caption.setTextColor(0xFFEAF0FF.toInt())
+        caption.setPadding(dp(20), dp(8), dp(20), dp(12))
+        caption.visibility = View.GONE
+        root.addView(caption)
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         progress.max = 1000
@@ -278,6 +320,7 @@ class MainActivity : Activity() {
                         val rate = pieces * 1000.0 / (now - started).coerceAtLeast(1)
                         runOnUiThread {
                             view.text = if (shown.isEmpty()) "..." else shown
+                            if (orbFull) caption.text = if (shown.isEmpty()) "..." else shown
                             setStatus("Answering: %.1f tokens per second".format(rate))
                             scrollDown()
                         }
@@ -308,7 +351,44 @@ class MainActivity : Activity() {
             history.add(Pair("assistant", text))
             saveChat()
         }
+        if (orbFull) caption.text = view.text
         updateButtons()
+    }
+
+    /** The orb screen: the orb (or humanoid) fills the phone with the answer under it; otherwise it is small above the chat. */
+    private fun setOrbFull(on: Boolean) {
+        orbFull = on
+        scroll.visibility = if (on) View.GONE else View.VISIBLE
+        caption.visibility = if (on) View.VISIBLE else View.GONE
+        if (on) {
+            caption.text = history.lastOrNull { it.first == "assistant" }?.second ?: ""
+            orb.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        } else {
+            orb.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170))
+        }
+    }
+
+    private fun chooseLook() {
+        val names = arrayOf("Orb (3D sphere with rings)", "Humanoid (glowing figure)")
+        AlertDialog.Builder(this)
+            .setTitle("Look")
+            .setItems(names) { _, i ->
+                orb.look = if (i == 1) "humanoid" else "classic"
+                prefs.edit().putString("look", orb.look).apply()
+            }
+            .show()
+    }
+
+    private fun chooseColour() {
+        val names = arrayOf("Blue", "Amber", "Green", "Purple", "Red", "Cyan")
+        val hex = arrayOf("#6C8CFF", "#F0A830", "#35D08A", "#A66CFF", "#FF5C6C", "#2ED3E6")
+        AlertDialog.Builder(this)
+            .setTitle("Colour")
+            .setItems(names) { _, i ->
+                orb.accent = hex[i]
+                prefs.edit().putString("accent", hex[i]).apply()
+            }
+            .show()
     }
 
     private fun speakChunk(chunk: String) {
@@ -532,21 +612,33 @@ class MainActivity : Activity() {
 
     private fun showMenu() {
         val voiceOn = prefs.getBoolean("voice", true)
-        val labels = arrayOf("Models", if (voiceOn) "Voice replies: on (tap to turn off)" else "Voice replies: off (tap to turn on)", "Clear the conversation", "About")
+        val labels = arrayOf(
+            "Models",
+            if (orbFull) "Back to the chat" else "Orb screen (the orb fills the phone)",
+            "Look: orb or humanoid",
+            "Colour",
+            if (voiceOn) "Voice replies: on (tap to turn off)" else "Voice replies: off (tap to turn on)",
+            "Clear the conversation",
+            "About",
+        )
         AlertDialog.Builder(this)
             .setItems(labels) { _, i ->
                 when (i) {
                     0 -> showModels()
-                    1 -> prefs.edit().putBoolean("voice", !voiceOn).apply()
-                    2 -> {
+                    1 -> setOrbFull(!orbFull)
+                    2 -> chooseLook()
+                    3 -> chooseColour()
+                    4 -> prefs.edit().putBoolean("voice", !voiceOn).apply()
+                    5 -> {
                         history.clear()
                         list.removeAllViews()
                         saveChat()
                         addBubble("Cleared. What shall we talk about?", false)
+                        if (orbFull) caption.text = ""
                     }
-                    3 -> AlertDialog.Builder(this)
+                    6 -> AlertDialog.Builder(this)
                         .setTitle("Scorpion")
-                        .setMessage("The model runs on this phone with llama.cpp. Chats are kept only in this app. Tap the orb to talk to it.")
+                        .setMessage("The model runs on this phone with llama.cpp. Chats are kept only in this app. Tap the orb to talk to it.\n\nThe orb and the humanoid are from Scorpion for desktop (orb by Sagar Tamang, MIT licence; drawn with three.js, MIT licence).")
                         .setPositiveButton("OK", null)
                         .show()
                 }
