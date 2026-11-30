@@ -66,6 +66,7 @@ class MainActivity : Activity() {
     private var speakAloud = false
     private var spokenTo = 0 // how much of the (cleaned) answer has been handed to the voice
     private var orbFull = false // the orb screen: the orb fills the phone and the answer is shown under it
+    private var orbProblems = 0 // how many problems the orb has reported (only the first are shown as a message)
     private val ticker = Handler(Looper.getMainLooper())
     private val beat = object : Runnable {
         override fun run() {
@@ -112,6 +113,10 @@ class MainActivity : Activity() {
             onProblem = { msg -> toast(msg) },
         )
         orb.look = prefs.getString("look", "classic") ?: "classic"
+        orb.onProblem = { msg ->
+            // Told a couple of times at most: the details are always under Menu, Orb diagnostics.
+            if (orbProblems++ < 2) toast("The orb had a problem: " + msg.take(140))
+        }
         applyOrbColour()
         voice.setRate(prefs.getFloat("rate", 1f))
         ticker.post(beat)
@@ -586,6 +591,7 @@ class MainActivity : Activity() {
             row("Theme", "The colours of the whole app", palette.name, onClick = { openThemes() })
             row("Orb look", "The 3D orb or the glowing humanoid", look, onClick = { openLooks() })
             row("Orb colour", null, orbColour, onClick = { openOrbColours() })
+            row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
             toggle("Orb screen", "The orb fills the phone and the answer shows under it", orbFull, onChange = { on -> setOrbFull(on) })
             toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
             section("Voice")
@@ -660,6 +666,18 @@ class MainActivity : Activity() {
         prefs.edit().putString("theme", t.id).apply()
         applyTheme()
         applyOrbColour()
+    }
+
+    private fun openOrbDiagnostics() {
+        showSheet(this, palette, "Orb diagnostics") {
+            note("Graphics: " + orb.info)
+            note("Look: " + orb.look + ", state: " + orb.state.js)
+            if (orb.log.isEmpty()) {
+                note("No messages from the orb.")
+            } else {
+                for (line in orb.log.takeLast(12)) note(line)
+            }
+        }
     }
 
     private fun openLooks() {

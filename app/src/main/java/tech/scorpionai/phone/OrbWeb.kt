@@ -3,7 +3,9 @@ package tech.scorpionai.phone
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -23,6 +25,14 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
     private val web = WebView(context)
     private var ready = false
 
+    /** What the page reported about the graphics, and its messages and errors (newest last): shown in the app's diagnostics. */
+    var info: String = "not started"
+        private set
+    val log = ArrayList<String>()
+
+    /** Called (on the main thread) when the page reports a problem drawing. */
+    var onProblem: (String) -> Unit = {}
+
     var state: OrbState = OrbState.IDLE
         set(value) {
             if (field != value) {
@@ -38,11 +48,17 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
             push()
         }
 
-    /** "classic" (the 3D orb) or "humanoid". */
+    /** "classic" (the 3D orb) or "humanoid". A change starts the page afresh, so the new picture gets a clean graphics context. */
     var look: String = "classic"
         set(value) {
+            if (field == value) return
             field = value
-            push()
+            if (ready) {
+                ready = false
+                web.loadUrl(URL)
+            } else {
+                push()
+            }
         }
 
     var accent: String = "#6C8CFF"
@@ -57,6 +73,12 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
         web.settings.allowFileAccess = false
         web.settings.allowContentAccess = false
         web.addJavascriptInterface(Bridge(), "Android")
+        web.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                if (message != null) note("${message.messageLevel()}: ${message.message()}")
+                return true
+            }
+        }
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url ?: return null
@@ -70,7 +92,7 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
             }
         }
         addView(web, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        web.loadUrl("https://$HOST/orb.html")
+        web.loadUrl(URL)
     }
 
     private fun reply(code: Int, text: String) =
@@ -81,6 +103,13 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
         path.endsWith(".html") -> "text/html"
         path.endsWith(".css") -> "text/css"
         else -> "application/octet-stream"
+    }
+
+    private fun note(line: String) {
+        post {
+            log.add(line.take(300))
+            while (log.size > 40) log.removeAt(0)
+        }
     }
 
     private fun push() {
@@ -120,12 +149,19 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
         }
 
         @JavascriptInterface
+        fun info(message: String) {
+            post { info = message }
+        }
+
+        @JavascriptInterface
         fun problem(message: String) {
-            // The picture just stays as it is; the app works without it.
+            note("problem: $message")
+            post { onProblem(message) }
         }
     }
 
     companion object {
         private const val HOST = "scorpion.local"
+        private const val URL = "https://scorpion.local/orb.html"
     }
 }
