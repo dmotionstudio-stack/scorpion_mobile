@@ -352,7 +352,8 @@ class MainActivity : Activity() {
             if (size > 2500 && picked.isNotEmpty()) break
             picked.add(0, history[i])
         }
-        if (modelPath.contains("Qwen3", ignoreCase = true) && picked.isNotEmpty() && picked.last().first == "user") {
+        // (The 2507 "Instruct" versions have no thinking phase, so they need no switch.)
+        if (modelPath.contains("Qwen3", ignoreCase = true) && !modelPath.contains("2507") && picked.isNotEmpty() && picked.last().first == "user") {
             // Qwen3 can "think" for a long time first: on a phone, answer straight away.
             picked[picked.size - 1] = Pair("user", picked.last().second + " /no_think")
         }
@@ -433,7 +434,10 @@ class MainActivity : Activity() {
     private fun confirmDownload(m: ModelInfo) {
         AlertDialog.Builder(this)
             .setTitle("Download ${m.name}?")
-            .setMessage("${sizeText(m.bytes)} from huggingface.co. Use Wi-Fi. This is the only time Scorpion uses the internet; after it, chats and answers stay on the phone.")
+            .setMessage(
+                "${sizeText(m.bytes)} from huggingface.co. Use Wi-Fi. This is the only time Scorpion uses the internet; after it, chats and answers stay on the phone." +
+                    if (m.uncensored) "\n\nThis model has had its refusals removed: it will answer almost anything, including things you may find offensive, and it can be wrong or unsafe. You are responsible for how you use it." else "",
+            )
             .setPositiveButton("Download") { _, _ -> startDownload(m) }
             .setNegativeButton("Not now", null)
             .show()

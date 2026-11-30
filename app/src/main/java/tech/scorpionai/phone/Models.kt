@@ -8,10 +8,50 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class ModelInfo(val name: String, val note: String, val url: String, val bytes: Long, val file: String)
+data class ModelInfo(
+    val name: String,
+    val note: String,
+    val url: String,
+    val bytes: Long,
+    val file: String,
+    /** True for "abliterated" or "uncensored" models: the refusals they were trained with have been removed. */
+    val uncensored: Boolean = false,
+)
 
-/** Models that run well on a phone with 8 GB of memory or more, all from their makers' own pages on Hugging Face. */
+private const val HF = "https://huggingface.co/"
+
+/** Models that run well on a phone with 8 GB of memory or more, from public pages on Hugging Face (every file and size here was checked there). */
 val CATALOG = listOf(
+    ModelInfo(
+        "Qwen3 1.7B abliterated (fast, uncensored)", "quick answers; no refusals",
+        HF + "bartowski/mlabonne_Qwen3-1.7B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-1.7B-abliterated-Q4_K_M.gguf", 1107408832L,
+        "mlabonne_Qwen3-1.7B-abliterated-Q4_K_M.gguf", true,
+    ),
+    ModelInfo(
+        "Qwen3 4B Instruct 2507 abliterated (uncensored)", "newer 4B, answers without a thinking phase; no refusals",
+        HF + "mradermacher/Huihui-Qwen3-4B-Instruct-2507-abliterated-GGUF/resolve/main/Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf", 2497281312L,
+        "Huihui-Qwen3-4B-Instruct-2507-abliterated.Q4_K_M.gguf", true,
+    ),
+    ModelInfo(
+        "Qwen3 4B abliterated (uncensored)", "no refusals; can think before answering",
+        HF + "bartowski/mlabonne_Qwen3-4B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-4B-abliterated-Q4_K_M.gguf", 2497280544L,
+        "mlabonne_Qwen3-4B-abliterated-Q4_K_M.gguf", true,
+    ),
+    ModelInfo(
+        "Gemma 3 4B abliterated (uncensored)", "Google's Gemma 3 with the refusals removed",
+        HF + "mlabonne/gemma-3-4b-it-abliterated-GGUF/resolve/main/gemma-3-4b-it-abliterated.q4_k_m.gguf", 2489894016L,
+        "gemma-3-4b-it-abliterated.q4_k_m.gguf", true,
+    ),
+    ModelInfo(
+        "Gemma 3 1B abliterated (small, uncensored)", "very fast, simpler answers",
+        HF + "mlabonne/gemma-3-1b-it-abliterated-GGUF/resolve/main/gemma-3-1b-it-abliterated.q4_k_m.gguf", 806057920L,
+        "gemma-3-1b-it-abliterated.q4_k_m.gguf", true,
+    ),
+    ModelInfo(
+        "Llama 3.2 3B uncensored", "Meta's Llama 3.2 fine-tuned to not refuse",
+        HF + "bartowski/Llama-3.2-3B-Instruct-uncensored-GGUF/resolve/main/Llama-3.2-3B-Instruct-uncensored-Q4_K_M.gguf", 2241003904L,
+        "Llama-3.2-3B-Instruct-uncensored-Q4_K_M.gguf", true,
+    ),
     ModelInfo(
         "Qwen3 1.7B (fast)", "recommended: quick answers on this kind of phone",
         "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf", 1107409472L, "Qwen3-1.7B-Q4_K_M.gguf",
