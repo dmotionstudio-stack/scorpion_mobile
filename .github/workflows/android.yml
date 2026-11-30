@@ -36,6 +36,27 @@ jobs:
         with:
           gradle-version: '8.14.8'
 
+      # The model that comes with the app (Qwen3 0.6B, 4-bit, 397 MB), so it works with no internet from the first start. It is fetched here
+      # and packed into the APK; it is not kept in the repository.
+      - name: Cache the built-in model
+        id: model
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/models
+          key: builtin-model-Qwen3-0.6B-Q4_K_M
+
+      - name: Fetch the built-in model
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p app/src/main/assets/models
+          curl -fL --retry 4 --retry-delay 5 -o app/src/main/assets/models/Qwen3-0.6B-Q4_K_M.gguf "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf"
+
+      - name: Check the built-in model
+        run: |
+          size=$(stat -c %s app/src/main/assets/models/Qwen3-0.6B-Q4_K_M.gguf)
+          echo "built-in model: $size bytes"
+          test "$size" = "396705472"
+
       - name: Version
         id: ver
         run: |

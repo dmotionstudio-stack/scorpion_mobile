@@ -140,10 +140,10 @@ class MainActivity : Activity() {
         if (savedInstanceState == null && prefs.getBoolean("intro", true)) introduce()
         loadChat()
         if (history.isEmpty()) {
-            addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. Open Menu, then Models, to download a model once (use Wi-Fi); after that nothing needs the internet.", false)
+            addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. I come with a light model, so we can talk right away with no internet. For better answers, open Menu, then Model, and download a larger one when you have Wi-Fi.", false)
         }
         val saved = prefs.getString("model", null)
-        if (saved != null && File(saved).exists()) loadModel(File(saved)) else setStatus("No model yet: open Menu, then Models.")
+        if (saved != null && File(saved).exists()) loadModel(File(saved)) else useBuiltIn()
         updateButtons()
     }
 
@@ -613,6 +613,10 @@ class MainActivity : Activity() {
                 if (ok) {
                     prefs.edit().putString("model", file.absolutePath).apply()
                     setStatus("Ready: ${file.name.removeSuffix(".gguf")}, running on this phone")
+                    if (file.name == builtIn().file && !prefs.getBoolean("offered", false)) {
+                        prefs.edit().putBoolean("offered", true).apply()
+                        offerUpgrade()
+                    }
                 } else {
                     setStatus("That model could not be loaded. Try a smaller one.")
                 }
@@ -735,12 +739,14 @@ class MainActivity : Activity() {
         val current = Brain.loadedPath?.let { File(it).name }
         showSheet(this, palette, "Models") {
             note("Your phone: " + phone.summary + ". The models run on the phone's processor, so a smaller one answers faster.")
+            section("Built in (works with no internet)")
+            modelRow(builtIn(), current, null)
             section("Recommended for this phone")
             modelRow(rec, current, "Fast and capable")
             if (best != null && best.file != rec.file) modelRow(best, current, "Best answers this phone can hold (slower)")
             section("Other models")
             for (m in CATALOG) {
-                if (!m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
+                if (!m.bundled && !m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
             }
             section("Uncensored (refusals removed)")
             for (m in CATALOG) {
@@ -773,7 +779,11 @@ class MainActivity : Activity() {
         }
         val fit = fitNote(m, phone)
         row(m.name, (why ?: m.note) + " - " + sizeText(m.bytes) + (if (fit != null) " - $fit" else ""), state, onClick = {
-            if (store.isInstalled(m)) loadModel(store.fileFor(m)) else confirmDownload(m)
+            when {
+                store.isInstalled(m) -> loadModel(store.fileFor(m))
+                store.hasBundled(m) -> useBuiltIn()
+                else -> confirmDownload(m)
+            }
         })
     }
 
@@ -883,7 +893,54 @@ class MainActivity : Activity() {
     }
 
     private fun afterWelcome() {
+        // With the built-in model there is something to talk to already: the better model is offered once it is ready (offerUpgrade).
+        if (store.hasBundled(builtIn())) return
         if (Brain.loadedPath == null && prefs.getString("model", null) == null && store.installed().isEmpty() && downloading == null) offerRecommended()
+    }
+
+    /** The model that came with the app, ready to use: copied out of the app the first time, then loaded. */
+    private fun useBuiltIn() {
+        val m = builtIn()
+        if (!store.hasBundled(m)) {
+            setStatus("No model yet: open Menu, then Models.")
+            return
+        }
+        if (store.isInstalled(m)) {
+            loadModel(store.fileFor(m))
+            return
+        }
+        modelLoading = true
+        progress.progress = 0
+        progress.visibility = View.VISIBLE
+        setStatus("Getting the built-in model ready (first start only) ...")
+        updateButtons()
+        Thread {
+            val problem = store.extractBundled(m) { done ->
+                runOnUiThread { progress.progress = (done * 1000 / m.bytes).toInt() }
+            }
+            runOnUiThread {
+                progress.visibility = View.GONE
+                modelLoading = false
+                if (problem == null) {
+                    loadModel(store.fileFor(m))
+                } else {
+                    setStatus(problem)
+                    updateButtons()
+                }
+            }
+        }.start()
+    }
+
+    /** Once, after the built-in model is running: say that a better one is there to download when there is Wi-Fi. */
+    private fun offerUpgrade() {
+        val m = recommended(phone)
+        AlertDialog.Builder(this)
+            .setTitle("Better answers")
+            .setMessage("Scorpion is using its built-in light model, which works with no internet. For better answers, download " + m.name + " (" + sizeText(m.bytes) + ") when you have Wi-Fi. You can also pick any other model later in Menu, then Model.")
+            .setPositiveButton("Download " + m.name) { _, _ -> startDownload(m) }
+            .setNeutralButton("Choose another") { _, _ -> openModels() }
+            .setNegativeButton("Later", null)
+            .show()
     }
 
     // ---------------------------------------------------------------- colours

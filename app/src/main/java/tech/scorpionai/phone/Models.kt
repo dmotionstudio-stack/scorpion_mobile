@@ -16,6 +16,8 @@ data class ModelInfo(
     val file: String,
     /** True for "abliterated" or "uncensored" models: the refusals they were trained with have been removed. */
     val uncensored: Boolean = false,
+    /** True for the model that comes inside the app (it is copied out on the first start; no internet needed). */
+    val bundled: Boolean = false,
 ) {
     /** The 9 billion parameter models: 5 GB and more, which a phone's processor runs slowly. */
     val large: Boolean get() = bytes >= 4_500_000_000L
@@ -25,6 +27,12 @@ private const val HF = "https://huggingface.co/"
 
 /** Models that run well on a phone with 8 GB of memory or more, from public pages on Hugging Face (every file and size here was checked there). */
 val CATALOG = listOf(
+    // ---- the one that comes with the app: small and quick, so it works offline from the first start
+    ModelInfo(
+        "Qwen3 0.6B (built in)", "light and quick: comes with the app, works with no internet",
+        HF + "unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf", 396705472L,
+        "Qwen3-0.6B-Q4_K_M.gguf", bundled = true,
+    ),
     ModelInfo(
         "Qwen3 1.7B abliterated (fast, uncensored)", "quick answers; no refusals",
         HF + "bartowski/mlabonne_Qwen3-1.7B-abliterated-GGUF/resolve/main/mlabonne_Qwen3-1.7B-abliterated-Q4_K_M.gguf", 1107408832L,
@@ -115,6 +123,46 @@ class ModelStore(private val context: Context) {
     fun fileFor(m: ModelInfo) = File(dir, m.file)
 
     fun isInstalled(m: ModelInfo): Boolean = fileFor(m).let { it.exists() && it.length() == m.bytes }
+
+    /** True when this model came inside the app (a build made without it, like a quick test build, has none). */
+    fun hasBundled(m: ModelInfo): Boolean = m.bundled && try {
+        context.assets.list("models")?.contains(m.file) == true
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Copies the built-in model out of the app so the engine can read it as a file. Null when done, or a message. */
+    fun extractBundled(m: ModelInfo, onProgress: (Long) -> Unit): String? {
+        val target = fileFor(m)
+        val part = File(dir, m.file + ".part")
+        try {
+            context.assets.open("models/" + m.file).use { src ->
+                FileOutputStream(part).use { out ->
+                    val buf = ByteArray(1024 * 1024)
+                    var done = 0L
+                    var last = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        done += n
+                        val now = System.currentTimeMillis()
+                        if (now - last > 200) {
+                            last = now
+                            onProgress(done)
+                        }
+                    }
+                }
+            }
+            if (part.length() != m.bytes) return "The built-in model could not be copied completely (is there room on the phone?)."
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) return "The built-in model could not be saved."
+            return null
+        } catch (e: Exception) {
+            part.delete()
+            return e.message ?: "The built-in model could not be copied."
+        }
+    }
 
     /** Every model file on the phone (the downloaded ones and any that were picked). */
     fun installed(): List<File> = dir.listFiles { f -> f.isFile && f.name.endsWith(".gguf") }?.sortedBy { it.name } ?: emptyList()

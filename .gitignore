@@ -7,3 +7,6 @@ local.properties
 out/
 build.log
 .kotlin/
+
+# The built-in model is fetched by the build (see .github/workflows/android.yml), not kept in git
+app/src/main/assets/models/

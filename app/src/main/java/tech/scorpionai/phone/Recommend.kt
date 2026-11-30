@@ -16,6 +16,9 @@ fun phoneInfo(context: Context): PhoneInfo {
 
 private fun model(file: String) = CATALOG.first { it.file == file }
 
+/** The light model that comes inside the app. */
+fun builtIn(): ModelInfo = CATALOG.first { it.bundled }
+
 /**
  * The model that suits this phone: the answers have to come quickly on the processor, so the middle size is the pick for most phones
  * and the smallest for phones with little memory. (The memory the phone reports is a little under its box: a 12 GB phone says about 11.)

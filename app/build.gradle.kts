@@ -33,6 +33,11 @@ android {
         // The engine's native libraries are loaded by name, so they must be unpacked on the phone.
         jniLibs.useLegacyPackaging = true
     }
+
+    androidResources {
+        // The model that comes with the app is stored as it is (it is already packed tight), which also makes it quick to copy out.
+        noCompress += listOf("gguf")
+    }
 }
 
 dependencies {
