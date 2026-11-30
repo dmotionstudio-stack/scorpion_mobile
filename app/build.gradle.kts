@@ -43,4 +43,11 @@ android {
 dependencies {
     // llama.cpp for Android (Kotlin bindings): runs GGUF models on the phone itself.
     implementation("com.llamatik:core:2.5.2")
+
+    // Face tracking: the camera (CameraX, which needs an activity that is a lifecycle owner) and the phone-side face detector (ML Kit, model inside the app).
+    implementation("androidx.activity:activity:1.12.3")
+    implementation("androidx.camera:camera-core:1.6.1")
+    implementation("androidx.camera:camera-camera2:1.6.1")
+    implementation("androidx.camera:camera-lifecycle:1.6.1")
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }

@@ -81,6 +81,14 @@ window.setOrb = async (msg) => {
 };
 
 // The picture follows the size of the view (the app makes it small in the chat and full-screen in the orb screen).
+// Face tracking: where the person's face is (the app calls these), and a reaction (hello, yes, no).
+window.setGaze = (x, y) => { orb?.setGaze?.(x, y); };
+window.react = (kind) => {
+  if (!orb) return;
+  if (orb.react) orb.react(kind); // the humanoid waves, nods or shakes its head
+  else orb.pulse?.(kind === 'shake' ? 'alert' : kind === 'wave' ? 'info' : 'ok'); // the orb sends out a ring
+};
+
 window.addEventListener('resize', () => window.dispatchEvent(new Event('orb-resize')));
 stage.addEventListener('click', () => window.Android?.tap?.());
 window.Android?.ready?.();

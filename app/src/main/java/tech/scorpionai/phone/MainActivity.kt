@@ -1,7 +1,6 @@
 package tech.scorpionai.phone
 
 import android.Manifest
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
@@ -31,16 +30,22 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
 /** Scorpion on the phone: chat, voice and the orb, with the model running on the phone itself. */
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private lateinit var store: ModelStore
     private lateinit var voice: Voice
     private lateinit var wake: WakeWord
+    private lateinit var face: FaceTrack
+    private var faceCount = 0 // how many faces the camera sees
+    private var faceSeenAt = 0L // when a face was last seen
+    private var lastGreetAt = 0L
+    private var lastSmileAt = 0L
     private var resumed = false
     private val syncRunnable = Runnable { applyWake() }
     private var wakeHold = false // true between the wake word and the start of listening for the question
@@ -145,6 +150,7 @@ class MainActivity : Activity() {
             },
         )
         keepScreenOn(prefs.getBoolean("wake", false))
+        face = FaceTrack(this) { seen -> runOnUiThread { onFace(seen) } }
         ticker.post(beat)
         // The spoken hello, once, when the app starts (not when it is turned around or comes back).
         if (savedInstanceState == null && prefs.getBoolean("intro", true)) introduce()
@@ -160,6 +166,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         resumed = false
         applyWake() // the microphone is let go of at once when the app is left
+        applyFace() // and so is the camera
         orb.pause()
         super.onPause()
     }
@@ -169,11 +176,13 @@ class MainActivity : Activity() {
         resumed = true
         orb.resume()
         syncWake()
+        applyFace()
     }
 
     override fun onDestroy() {
         ticker.removeCallbacksAndMessages(null)
         wake.stop()
+        face.stop()
         voice.close()
         Brain.stop()
         orb.destroy()
@@ -329,6 +338,81 @@ class MainActivity : Activity() {
         syncWake()
     }
 
+    // ---------------------------------------------------------------- face tracking
+
+    private fun faceVisible(): Boolean = face.running && faceCount > 0 && System.currentTimeMillis() - faceSeenAt < 3000
+
+    /** Starts or stops the camera: on only while the app is open and face tracking is switched on. */
+    private fun applyFace() {
+        val want = prefs.getBoolean("face", false) && resumed && checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (want && !face.running) face.start() else if (!want && face.running) {
+            face.stop()
+            faceCount = 0
+            orb.gaze(0f, 0f)
+            syncWake()
+        }
+    }
+
+    /** What the camera sees (null: nobody). The orb looks at the face, and a few things follow from there. */
+    private fun onFace(seen: FaceTrack.Face?) {
+        val now = System.currentTimeMillis()
+        if (seen == null) {
+            if (faceCount > 0 && now - faceSeenAt > 1500) {
+                faceCount = 0
+                orb.gaze(0f, 0f)
+                syncWake()
+            }
+            return
+        }
+        val appeared = faceCount == 0
+        val away = if (faceSeenAt == 0L) Long.MAX_VALUE else now - faceSeenAt
+        faceCount = seen.count
+        faceSeenAt = now
+        orb.gaze(seen.x, seen.y)
+        if (appeared) syncWake() // for "listen only when I am looking at it"
+        val idle = !generating && !speaking && !listening && !modelLoading
+        // Somebody turns up after a while: say hello (if that is switched on).
+        if (appeared && away > 60_000 && idle && prefs.getBoolean("greet", false) && now - lastGreetAt > 60_000) {
+            lastGreetAt = now
+            orb.react("wave")
+            sayAloud("Hello!")
+        }
+        // A smile: the orb answers with a nod (or a ring), now and then.
+        if (seen.smile > 0.85f && idle && now - lastSmileAt > 8000) {
+            lastSmileAt = now
+            orb.react("nod")
+        }
+    }
+
+    /** Turns face tracking on or off (asks for the camera the first time). */
+    private fun setFace(on: Boolean) {
+        if (!on) {
+            prefs.edit().putBoolean("face", false).apply()
+            applyFace()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+            return
+        }
+        prefs.edit().putBoolean("face", true).apply()
+        applyFace()
+    }
+
+    /** Says something short out loud now. */
+    private fun sayAloud(text: String) {
+        voice.afterReady {
+            speaking = true
+            refreshOrb()
+            voice.startStream {
+                speaking = false
+                refreshOrb()
+            }
+            voice.enqueue(text)
+            voice.closeStream()
+        }
+    }
+
     // ---------------------------------------------------------------- always listening
 
     /** Looks at what the app is doing a moment from now, and starts or stops the wake word listener to match. */
@@ -338,7 +422,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyWake() {
-        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading && !wakeHold
+        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading && !wakeHold && (!prefs.getBoolean("facegate", false) || faceVisible())
         if (want && !wake.active) {
             wake.start()
             if (wake.active) setStatus("Listening: say \"Hey Scorpion\" or \"Scorpion\"")
@@ -704,7 +788,9 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val allowed = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        if (requestCode == REQ_WAKE) {
+        if (requestCode == REQ_CAMERA) {
+            if (allowed) setFace(true) else toast("Without the camera there is no face tracking.")
+        } else if (requestCode == REQ_WAKE) {
             if (allowed) setWake(true) else toast("Without the microphone I can't listen for you.")
         } else if (requestCode == REQ_MIC && allowed) {
             voice.listen()
@@ -864,6 +950,25 @@ class MainActivity : Activity() {
             toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), icon = "speaker", onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
             toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), icon = "mic", onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
             row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), icon = "speed", onClick = { openSpeeds() })
+            section("Camera")
+            toggle(
+                "Face tracking",
+                "The orb looks at you. The camera is used only while the app is open; pictures are analysed on the phone, never stored or sent",
+                prefs.getBoolean("face", false),
+                icon = "face",
+                onChange = { on -> setFace(on) },
+            )
+            toggle("Greet me when I appear", "Says hello when you come back after a minute away", prefs.getBoolean("greet", false), icon = "hello", onChange = { on -> prefs.edit().putBoolean("greet", on).apply() })
+            toggle(
+                "Listen only when I look at it",
+                "With Always listening: it hears \"Hey Scorpion\" only while the camera sees your face (needs Face tracking). Fewer false wake-ups, less battery",
+                prefs.getBoolean("facegate", false),
+                icon = "wave",
+                onChange = { on ->
+                    prefs.edit().putBoolean("facegate", on).apply()
+                    syncWake()
+                },
+            )
             section("Chat")
             row("Clear the conversation", null, null, icon = "trash", onClick = { clearChat() })
             section("Help")
@@ -1003,6 +1108,7 @@ class MainActivity : Activity() {
         showSheet(this, palette, "Orb diagnostics") {
             note("Graphics: " + orb.info)
             note("Look: " + orb.look + ", state: " + orb.state.js)
+            note("Camera: " + (if (face.running) "on, seeing " + faceCount + (if (faceCount == 1) " face" else " faces") else "off"))
             if (orb.log.isEmpty()) {
                 note("No messages from the orb.")
             } else {
@@ -1197,5 +1303,6 @@ class MainActivity : Activity() {
         private const val REQ_MIC = 1
         private const val REQ_PICK = 2
         private const val REQ_WAKE = 3
+        private const val REQ_CAMERA = 4
     }
 }

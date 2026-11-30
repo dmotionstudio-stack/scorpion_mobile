@@ -129,6 +129,22 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
         web.evaluateJavascript("window.setOrb && window.setOrb($message)", null)
     }
 
+    private var lastGaze = 0L
+
+    /** Where the orb looks, from -1 to 1 on each side: it turns its head towards the face the camera sees (about fifteen times a second at most). */
+    fun gaze(x: Float, y: Float) {
+        if (!ready) return
+        val now = System.currentTimeMillis()
+        if (now - lastGaze < 66) return
+        lastGaze = now
+        web.evaluateJavascript("window.setGaze && window.setGaze($x, $y)", null)
+    }
+
+    /** A reaction of the orb or the humanoid: "wave" (hello), "nod" (yes, good) or "shake". */
+    fun react(kind: String) {
+        if (ready) web.evaluateJavascript("window.react && window.react('$kind')", null)
+    }
+
     fun pause() = web.onPause()
 
     fun resume() = web.onResume()

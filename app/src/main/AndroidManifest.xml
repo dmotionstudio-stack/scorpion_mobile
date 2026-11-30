@@ -4,6 +4,9 @@
     <!-- Only for downloading a model you choose (shown with its size first). Chats never leave the phone. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Only for face tracking, which is off until you turn it on in the menu; the pictures are analysed on the phone and not kept. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
