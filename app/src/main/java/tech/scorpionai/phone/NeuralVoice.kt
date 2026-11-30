@@ -173,7 +173,7 @@ class NeuralVoice(private val context: Context) {
                         lexicon = "$d/lexicon-us-en.txt,$d/lexicon-gb-en.txt",
                         lang = "eng",
                     )
-                    tts = OfflineTts(null, OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 4, debug = false, provider = "cpu")))
+                    tts = OfflineTts(null, OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 3, debug = false, provider = "cpu")))
                 }
                 true
             } catch (_: Throwable) {
