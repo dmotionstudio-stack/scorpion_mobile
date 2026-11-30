@@ -13,6 +13,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
@@ -20,6 +22,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -37,6 +40,9 @@ import java.util.concurrent.Executors
 class MainActivity : Activity() {
     private lateinit var store: ModelStore
     private lateinit var voice: Voice
+    private lateinit var wake: WakeWord
+    private var resumed = false
+    private val syncRunnable = Runnable { applyWake() }
     private lateinit var prefs: SharedPreferences
     private lateinit var palette: Palette
     private lateinit var phone: PhoneInfo
@@ -119,7 +125,19 @@ class MainActivity : Activity() {
         }
         applyOrbColour()
         voice.setRate(prefs.getFloat("rate", 1f))
+        wake = WakeWord(
+            this,
+            onWake = { rest -> heardWakeWord(rest) },
+            onProblem = { msg ->
+                prefs.edit().putBoolean("wake", false).apply()
+                keepScreenOn(false)
+                toast(msg)
+            },
+        )
+        keepScreenOn(prefs.getBoolean("wake", false))
         ticker.post(beat)
+        // The spoken hello, once, when the app starts (not when it is turned around or comes back).
+        if (savedInstanceState == null && prefs.getBoolean("intro", true)) introduce()
         loadChat()
         if (history.isEmpty()) {
             addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. Open Menu, then Models, to download a model once (use Wi-Fi); after that nothing needs the internet.", false)
@@ -130,17 +148,22 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        resumed = false
+        applyWake() // the microphone is let go of at once when the app is left
         orb.pause()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         orb.resume()
+        syncWake()
     }
 
     override fun onDestroy() {
         ticker.removeCallbacksAndMessages(null)
+        wake.stop()
         voice.close()
         Brain.stop()
         orb.destroy()
@@ -282,6 +305,87 @@ class MainActivity : Activity() {
             speaking -> OrbState.SPEAKING
             generating || modelLoading -> OrbState.THINKING
             else -> OrbState.IDLE
+        }
+        syncWake()
+    }
+
+    // ---------------------------------------------------------------- always listening
+
+    /** Looks at what the app is doing a moment from now, and starts or stops the wake word listener to match. */
+    private fun syncWake() {
+        ticker.removeCallbacks(syncRunnable)
+        ticker.postDelayed(syncRunnable, 400)
+    }
+
+    private fun applyWake() {
+        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading
+        if (want && !wake.active) {
+            wake.start()
+            if (wake.active) setStatus("Listening: say \"Hey Scorpion\" or \"Scorpion\"")
+        } else if (!want && wake.active) {
+            wake.stop()
+        }
+    }
+
+    /** "Hey Scorpion" was heard. With a question after it, answer it; on its own, listen for the question. */
+    private fun heardWakeWord(rest: String) {
+        if (rest.isNotEmpty()) {
+            speakNext = true
+            send(rest)
+        } else {
+            chime()
+            voice.listen()
+        }
+        syncWake()
+    }
+
+    /** A short sound to say that it is listening now. */
+    private fun chime() {
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+            tone.startTone(ToneGenerator.TONE_PROP_ACK, 150)
+            ticker.postDelayed({ tone.release() }, 400)
+        } catch (_: Exception) { /* no sound: it still listens */ }
+    }
+
+    private fun keepScreenOn(on: Boolean) {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** Turns always listening on or off. False when it cannot be turned on (the sheet is closed then). */
+    private fun setWake(on: Boolean): Boolean {
+        if (!on) {
+            prefs.edit().putBoolean("wake", false).apply()
+            keepScreenOn(false)
+            syncWake()
+            return true
+        }
+        if (!onDeviceSpeechAvailable(this)) {
+            toast("Always listening only works with the phone's own speech recognition, so that nothing is sent away. Install the offline speech pack for your language in the phone's settings (Google app, Settings, Voice, Offline speech recognition), then try again.")
+            return false
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_WAKE)
+            return true
+        }
+        prefs.edit().putBoolean("wake", true).apply()
+        keepScreenOn(true)
+        syncWake()
+        return true
+    }
+
+    /** The spoken hello when the app opens. */
+    private fun introduce() {
+        val how = if (prefs.getBoolean("wake", false)) "Say hey Scorpion whenever you need me." else "Tap the orb and talk to me."
+        voice.afterReady {
+            speaking = true
+            refreshOrb()
+            voice.startStream {
+                speaking = false
+                refreshOrb()
+            }
+            voice.enqueue("Hello, I'm Scorpion. I run privately on this phone. $how")
+            voice.closeStream()
         }
     }
 
@@ -486,8 +590,14 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_MIC && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) voice.listen()
-        else if (requestCode == REQ_MIC) toast("Without the microphone I can't hear you, but typing works.")
+        val allowed = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (requestCode == REQ_WAKE) {
+            if (allowed) setWake(true) else toast("Without the microphone I can't listen for you.")
+        } else if (requestCode == REQ_MIC && allowed) {
+            voice.listen()
+        } else if (requestCode == REQ_MIC) {
+            toast("Without the microphone I can't hear you, but typing works.")
+        }
     }
 
     // ---------------------------------------------------------------- models
@@ -597,7 +707,14 @@ class MainActivity : Activity() {
             toggle("Orb screen", "The orb fills the phone and the answer shows under it", orbFull, onChange = { on -> setOrbFull(on) })
             toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
             section("Voice")
+            toggle(
+                "Always listening",
+                "Say \"Hey Scorpion\" or \"Scorpion\" to talk. Uses the phone's own speech recognition (nothing is sent away) while the app is open, and keeps the screen on",
+                prefs.getBoolean("wake", false),
+                onChange = { on -> if (!setWake(on)) close() },
+            )
             toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
+            toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
             row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), onClick = { openSpeeds() })
             section("Chat")
             row("Clear the conversation", null, null, onClick = { clearChat() })
@@ -816,5 +933,6 @@ class MainActivity : Activity() {
     companion object {
         private const val REQ_MIC = 1
         private const val REQ_PICK = 2
+        private const val REQ_WAKE = 3
     }
 }

@@ -30,6 +30,12 @@ class Voice(
     private var streamClosed = true
     private var counter = 0
     private var whenIdle: (() -> Unit)? = null
+    private val whenReady = ArrayList<() -> Unit>()
+
+    /** Runs [block] once the phone's voice is ready (at once if it already is). */
+    fun afterReady(block: () -> Unit) {
+        if (ttsReady) block() else whenReady.add(block)
+    }
 
     init {
         tts = TextToSpeech(activity) { status ->
@@ -49,6 +55,9 @@ class Voice(
                         activity.runOnUiThread { pieceEnded() }
                     }
                 })
+                val waiting = whenReady.toList()
+                whenReady.clear()
+                for (block in waiting) block()
             }
         }
     }
@@ -102,12 +111,13 @@ class Voice(
     }
 
     fun listen() {
-        if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
+        if (!SpeechRecognizer.isRecognitionAvailable(activity) && !onDeviceSpeechAvailable(activity)) {
             onProblem("This phone has no speech recognition service. Install or enable one in the phone's settings.")
             return
         }
         recognizer?.destroy()
-        val r = SpeechRecognizer.createSpeechRecognizer(activity)
+        // The phone's own recognizer when it has one (the sound stays on the phone); otherwise its usual service.
+        val r = onDeviceRecognizer(activity) ?: SpeechRecognizer.createSpeechRecognizer(activity)
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
