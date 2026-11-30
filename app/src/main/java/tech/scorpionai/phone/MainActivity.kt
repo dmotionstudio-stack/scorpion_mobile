@@ -43,6 +43,7 @@ import java.util.concurrent.Executors
 class MainActivity : ComponentActivity() {
     private lateinit var store: ModelStore
     private lateinit var voice: Voice
+    private lateinit var neural: NeuralVoice
     private lateinit var wake: WakeWord
     private lateinit var face: FaceTrack
     private var faceCount = 0 // how many faces the camera sees
@@ -163,6 +164,18 @@ class MainActivity : ComponentActivity() {
         voice.setRate(prefs.getFloat("rate", 1f))
         voice.setPitch(prefs.getFloat("pitch", 1f))
         voice.useVoice(prefs.getString("tts_voice", null))
+        neural = NeuralVoice(this)
+        neural.speakerId = prefs.getInt("neural_speaker", 3)
+        neural.speed = prefs.getFloat("rate", 1f)
+        voice.neural = neural
+        if (prefs.getBoolean("neural", false) && neural.installed()) {
+            neural.load { ok ->
+                if (!ok) {
+                    prefs.edit().putBoolean("neural", false).apply()
+                    toast("The natural voice could not start, so the phone's voice is used.")
+                }
+            }
+        }
         wake = WakeWord(
             this,
             onWake = { rest -> heardWakeWord(rest) },
@@ -1065,7 +1078,8 @@ class MainActivity : ComponentActivity() {
             )
             toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
             toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
-            row("Voice", "Which voice reads the answers", voiceLabel(), onClick = { openVoices() })
+            row("Natural voice", "A human-sounding voice that runs on the phone (one download, 132 MB)", naturalLabel(), onClick = { openNatural() })
+            row("Phone voice", "The voice installed on the phone, used when the natural voice is off", voiceLabel(), onClick = { openVoices() })
             row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), onClick = { openSpeeds() })
             row("Voice pitch", null, pitchName(prefs.getFloat("pitch", 1f)), onClick = { openPitches() })
             section("Camera")
@@ -1326,6 +1340,101 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun naturalLabel(): String = when {
+        neuralBusy -> "Downloading"
+        !neural.installed() -> "Not installed"
+        prefs.getBoolean("neural", false) -> NEURAL_SPEAKERS.firstOrNull { it.id == neural.speakerId }?.name ?: "On"
+        else -> "Off"
+    }
+
+    private var neuralBusy = false
+
+    /** The natural voice: download it once, switch it on or off, pick who speaks. */
+    private fun openNatural() {
+        showSheet(this, palette, "Natural voice") {
+            note("A neural voice (Kokoro) that sounds much more like a person than the phone's own voice. It runs on this phone, so what it says is never sent away. It needs a one-time download of 132 MB (about 150 MB on the phone); use Wi-Fi.")
+            if (neuralBusy) {
+                note("Downloading now. The progress is shown at the top of the chat.")
+            } else if (!neural.installed()) {
+                section("Get it")
+                row("Download the natural voice", "132 MB, once", null, onClick = { confirmNeural() })
+            } else {
+                section("Use it")
+                toggle("Natural voice", "Reads the answers in the voice picked below", prefs.getBoolean("neural", false), onChange = { on -> setNeural(on) })
+                section("Who speaks")
+                for (s in NEURAL_SPEAKERS) {
+                    row(s.name, s.note, if (neural.speakerId == s.id) "Selected" else null, keepOpen = true, onClick = {
+                        neural.speakerId = s.id
+                        prefs.edit().putInt("neural_speaker", s.id).putBoolean("neural", true).apply()
+                        setNeural(true)
+                        voice.sample()
+                    })
+                }
+                section("Storage")
+                row("Delete the natural voice", "Frees about 150 MB", null, onClick = {
+                    prefs.edit().putBoolean("neural", false).apply()
+                    neural.remove()
+                    toast("The natural voice was deleted.")
+                })
+            }
+        }
+    }
+
+    private fun setNeural(on: Boolean) {
+        prefs.edit().putBoolean("neural", on).apply()
+        if (on) {
+            neural.load { ok ->
+                if (!ok) {
+                    prefs.edit().putBoolean("neural", false).apply()
+                    toast("The natural voice could not start, so the phone's voice is used.")
+                }
+            }
+        } else {
+            neural.release()
+        }
+    }
+
+    private fun confirmNeural() {
+        AlertDialog.Builder(this)
+            .setTitle("Download the natural voice?")
+            .setMessage("132 MB from github.com, once. Use Wi-Fi. After it the voice works with no internet, and what it says stays on the phone.")
+            .setPositiveButton("Download") { _, _ -> startNeuralDownload() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun startNeuralDownload() {
+        if (neuralBusy) return
+        neuralBusy = true
+        progress.progress = 0
+        progress.visibility = View.VISIBLE
+        setStatus("Downloading the natural voice ...")
+        Thread {
+            val problem = neural.install(
+                onProgress = { done, total ->
+                    runOnUiThread {
+                        progress.progress = if (total > 0) (done * 1000 / total).toInt().coerceIn(0, 1000) else 0
+                        setStatus("Downloading the natural voice: " + sizeText(done) + " of " + sizeText(total))
+                    }
+                },
+                cancelled = { false },
+            )
+            runOnUiThread {
+                neuralBusy = false
+                progress.visibility = View.GONE
+                if (problem == null) {
+                    setStatus("The natural voice is installed.")
+                    prefs.edit().putBoolean("neural", true).apply()
+                    setNeural(true)
+                    voice.sample()
+                } else {
+                    setStatus(problem)
+                    toast(problem)
+                }
+            }
+        }.start()
+    }
+
     private fun pitchName(p: Float): String = when {
         p < 0.95f -> "Lower"
         p < 1.05f -> "Natural"
@@ -1353,6 +1462,7 @@ class MainActivity : ComponentActivity() {
                 row(rateName(r), null, if (rateName(r) == rateName(rate)) "Selected" else null, onClick = {
                     prefs.edit().putFloat("rate", r).apply()
                     voice.setRate(r)
+                    neural.speed = r
                 })
             }
         }

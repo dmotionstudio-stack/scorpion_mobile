@@ -60,6 +60,21 @@ jobs:
           echo "built-in model: $size bytes"
           test "$size" = "1107409472"
 
+      # The engine of the natural voice (sherpa-onnx, 40 MB): fetched here, not kept in the repository.
+      - name: Cache the natural voice engine
+        id: sherpa
+        uses: actions/cache@v4
+        with:
+          path: app/libs
+          key: sherpa-onnx-2.0.3
+
+      - name: Fetch the natural voice engine
+        if: steps.sherpa.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 4 --retry-delay 5 -o app/libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
+          ls -l app/libs
+
       - name: Version
         id: ver
         run: |

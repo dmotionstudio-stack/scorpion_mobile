@@ -32,6 +32,8 @@ android {
     packaging {
         // The engine's native libraries are loaded by name, so they must be unpacked on the phone.
         jniLibs.useLegacyPackaging = true
+        // The model engine and the natural voice's engine each bring the same C++ runtime.
+        jniLibs.pickFirsts += "**/libc++_shared.so"
     }
 
     androidResources {
@@ -50,4 +52,8 @@ dependencies {
     implementation("androidx.camera:camera-camera2:1.6.1")
     implementation("androidx.camera:camera-lifecycle:1.6.1")
     implementation("com.google.mlkit:face-detection:16.1.7")
+
+    // The natural voice: sherpa-onnx (fetched by the build into app/libs, see .github/workflows/android.yml) and the unpacker of its model download.
+    implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
+    implementation("org.apache.commons:commons-compress:1.28.0")
 }

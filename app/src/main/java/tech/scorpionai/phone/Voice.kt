@@ -152,8 +152,14 @@ class Voice(
         return s
     }
 
+    /** The natural (neural) voice, when it is downloaded and switched on: it speaks in place of the phone's voice. */
+    var neural: NeuralVoice? = null
+
+    private fun neuralOn(): NeuralVoice? = neural?.takeIf { it.ready }
+
     /** Starts a spoken answer; pieces are added with [enqueue] and the answer is ended with [closeStream]. */
     fun startStream(idle: () -> Unit) {
+        neural?.stop()
         tts?.stop()
         pending = 0
         streamClosed = false
@@ -161,8 +167,16 @@ class Voice(
     }
 
     fun enqueue(text: String) {
+        val words0 = humanize(text).take(3500)
+        val n = neuralOn()
+        if (n != null) {
+            if (words0.isEmpty()) return
+            pending++
+            n.speak(words0) { pieceEnded() }
+            return
+        }
         val t = tts
-        val words = humanize(text).take(3500)
+        val words = words0
         if (t == null || !ttsReady || words.isEmpty()) return
         pending++
         t.speak(words, TextToSpeech.QUEUE_ADD, null, "scorpion-${counter++}")
@@ -190,6 +204,7 @@ class Voice(
     }
 
     fun stopSpeaking() {
+        neural?.stop()
         tts?.stop()
         pending = 0
         streamClosed = true
@@ -264,6 +279,7 @@ class Voice(
     }
 
     fun close() {
+        neural?.release()
         tts?.shutdown()
         recognizer?.destroy()
     }

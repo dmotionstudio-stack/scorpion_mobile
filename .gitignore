@@ -10,3 +10,6 @@ build.log
 
 # The built-in model is fetched by the build (see .github/workflows/android.yml), not kept in git
 app/src/main/assets/models/
+
+# The natural voice engine is fetched by the build, not kept in git
+app/libs/
