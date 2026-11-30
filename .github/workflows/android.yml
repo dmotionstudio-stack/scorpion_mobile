@@ -126,15 +126,16 @@ jobs:
       # Says which of the four is missing (only names, never values): a secret with a slightly different name, or kept as an environment
       # secret or a variable instead of a repository secret, looks the same as not set. (Runs on every build, so it can be checked at once.)
       - name: Which Cloudflare R2 secrets are missing
-        if: env.HAS_R2 != 'true'
+        if: always()
         env:
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
+          echo "::notice title=R2 check::HAS_R2 is [${HAS_R2}] on ${GITHUB_REF}"
           for n in R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET; do
-            if [ -z "${!n}" ]; then echo "::error title=Missing secret::$n is empty or not set: it has to be a repository secret of scorpion_mobile with exactly this name (Settings, Secrets and variables, Actions)"; else echo "$n is set"; fi
+            if [ -z "${!n}" ]; then echo "::error title=Missing secret::$n is empty or not set: it has to be a repository secret of scorpion_mobile with exactly this name (Settings, Secrets and variables, Actions)"; else echo "::notice title=R2 check::$n is set"; fi
           done
 
       - name: The APK was not copied to R2 (secrets missing)
