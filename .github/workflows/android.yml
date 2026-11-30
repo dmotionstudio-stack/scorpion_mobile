@@ -30,7 +30,7 @@ jobs:
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKM" ] || SDKM="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0" | tail -3
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" | tail -3
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -53,7 +53,7 @@ jobs:
           true
           if [ "$code" != 0 ]; then
             # The first errors, as annotations (they show on the run page without opening the log).
-            grep -E '^e: |error:|What went wrong|Could not|Execution failed|FAILURE' -A2 build.log | head -60 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
+            grep -E '^e: |error:|What went wrong|Could not|Execution failed|FAILURE|requires|Dependency' -A5 build.log | head -60 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
             exit "$code"
           fi
 

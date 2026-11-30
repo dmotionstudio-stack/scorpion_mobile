@@ -8,7 +8,7 @@ val appCode = (project.findProperty("appCode") as String?)?.toIntOrNull() ?: 1
 
 android {
     namespace = "tech.scorpionai.phone"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "tech.scorpionai.phone"
