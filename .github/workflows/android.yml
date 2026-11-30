@@ -48,12 +48,12 @@ jobs:
         run: |
           set +e
           true
-          gradle --no-daemon --console=plain assembleDebug -PappVersion="${{ steps.ver.outputs.name }}" -PappCode="${{ steps.ver.outputs.code }}" 2>&1 | tee ../build.log
+          gradle --no-daemon --console=plain assembleDebug -PappVersion="${{ steps.ver.outputs.name }}" -PappCode="${{ steps.ver.outputs.code }}" 2>&1 | tee build.log
           code=${PIPESTATUS[0]}
           true
           if [ "$code" != 0 ]; then
             # The first errors, as annotations (they show on the run page without opening the log).
-            grep -E '^e: |error:|What went wrong|Could not|Execution failed|FAILURE' -A2 build.log | head -40 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
+            grep -E '^e: |error:|What went wrong|Could not|Execution failed|FAILURE' -A2 build.log | head -60 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
             exit "$code"
           fi
 
