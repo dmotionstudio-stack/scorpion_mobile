@@ -741,9 +741,10 @@ class MainActivity : Activity() {
             note("Your phone: " + phone.summary + ". The models run on the phone's processor, so a smaller one answers faster.")
             section("Built in (works with no internet)")
             modelRow(builtIn(), current, null)
-            section("Recommended for this phone")
-            modelRow(rec, current, "Fast and capable")
-            if (best != null && best.file != rec.file) modelRow(best, current, "Best answers this phone can hold (slower)")
+            // (The built-in model is the recommended one on most phones: it is not listed twice.)
+            if (rec.file != builtIn().file || best != null) section("Recommended for this phone")
+            if (rec.file != builtIn().file) modelRow(rec, current, "Fast and capable")
+            if (best != null && best.file != rec.file && best.file != builtIn().file) modelRow(best, current, "Best answers this phone can hold (slower)")
             section("Other models")
             for (m in CATALOG) {
                 if (!m.bundled && !m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
@@ -933,10 +934,12 @@ class MainActivity : Activity() {
 
     /** Once, after the built-in model is running: say that a better one is there to download when there is Wi-Fi. */
     private fun offerUpgrade() {
-        val m = recommended(phone)
+        // The built-in model is already the quick, capable one: what is offered is the bigger model this phone can hold (if it can hold one).
+        val m = bestFit(phone)?.takeIf { it.file != builtIn().file }
+        if (m == null) return
         AlertDialog.Builder(this)
             .setTitle("Better answers")
-            .setMessage("Scorpion is using its built-in light model, which works with no internet. For better answers, download " + m.name + " (" + sizeText(m.bytes) + ") when you have Wi-Fi. You can also pick any other model later in Menu, then Model.")
+            .setMessage("Scorpion is using its built-in model, which works with no internet. For better answers (a little slower), download " + m.name + " (" + sizeText(m.bytes) + ") when you have Wi-Fi. You can also pick any other model later in Menu, then Model.")
             .setPositiveButton("Download " + m.name) { _, _ -> startDownload(m) }
             .setNeutralButton("Choose another") { _, _ -> openModels() }
             .setNegativeButton("Later", null)

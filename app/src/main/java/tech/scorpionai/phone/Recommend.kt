@@ -45,4 +45,4 @@ fun fitNote(m: ModelInfo, phone: PhoneInfo): String? = when {
 }
 
 /** The best answers this phone can hold in memory (slower than [recommended]), or null when only the small ones fit. */
-fun bestFit(phone: PhoneInfo): ModelInfo? = if (phone.ramGb >= 10.0) model("Qwen3-4B-Q4_K_M.gguf") else if (phone.ramGb >= 7.0) model("Qwen3-1.7B-Q4_K_M.gguf") else null
+fun bestFit(phone: PhoneInfo): ModelInfo? = if (phone.ramGb >= 7.0) model("Qwen3-4B-Q4_K_M.gguf") else null

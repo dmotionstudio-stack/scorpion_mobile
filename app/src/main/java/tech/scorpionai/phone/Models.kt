@@ -27,11 +27,11 @@ private const val HF = "https://huggingface.co/"
 
 /** Models that run well on a phone with 8 GB of memory or more, from public pages on Hugging Face (every file and size here was checked there). */
 val CATALOG = listOf(
-    // ---- the one that comes with the app: small and quick, so it works offline from the first start
+    // ---- the one that comes with the app: quick and capable, so it works offline from the first start
     ModelInfo(
-        "Qwen3 0.6B (built in)", "light and quick: comes with the app, works with no internet",
-        HF + "unsloth/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q4_K_M.gguf", 396705472L,
-        "Qwen3-0.6B-Q4_K_M.gguf", bundled = true,
+        "Qwen3 1.7B (built in)", "comes with the app: quick and capable, works with no internet",
+        HF + "unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf", 1107409472L,
+        "Qwen3-1.7B-Q4_K_M.gguf", bundled = true,
     ),
     ModelInfo(
         "Qwen3 1.7B abliterated (fast, uncensored)", "quick answers; no refusals",
@@ -99,10 +99,6 @@ val CATALOG = listOf(
         "DeepSeek V4 Flash on Qwen3.5 9B", "9B tuned on DeepSeek V4 Flash answers",
         HF + "Jackrong/Qwen3.5-9B-DeepSeek-V4-Flash-GGUF/resolve/main/Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf", 5629105408L,
         "Qwen3.5-9B-DeepSeek-V4-Flash-Q4_K_M.gguf",
-    ),
-    ModelInfo(
-        "Qwen3 1.7B (fast)", "recommended: quick answers on this kind of phone",
-        "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf", 1107409472L, "Qwen3-1.7B-Q4_K_M.gguf",
     ),
     ModelInfo(
         "Qwen3 4B", "best answers, but slower; for phones with 8 GB or more",
