@@ -17,3 +17,7 @@ Written for a POCO X6 5G (Snapdragon 7s Gen 2, 12 GB). The desktop app and Scorp
 The orb screen is the same 3D orb and humanoid as Scorpion for desktop: `app/src/main/assets/orb/` holds `orb.js` and `humanoid.js` copied from the `scorpion` repository (`src/renderer/`) with the three.js files they need, drawn in a web view. The page is served from the app's own files and every other address is blocked, so the orb never uses the network. Orb by Sagar Tamang (MIT licence) and three.js (MIT licence): both licences are in `assets/orb/licenses/`. When the desktop orb changes, copy the two files over again.
 
 Menu → *Orb screen* makes it fill the phone; *Look* switches between the orb and the humanoid; *Colour* changes the accent.
+
+## Where the APK comes from
+
+Each tag `android-v…` makes a GitHub release and, once the four Cloudflare R2 secrets (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`) are set in this repository, copies the APK to the website's bucket: scorpionai.tech/android offers it (a GitHub release holds files up to 2 GB; R2 has no such limit). See `docs/cloudflare-downloads.md` in the `scorpion` repository.

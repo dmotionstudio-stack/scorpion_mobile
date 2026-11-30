@@ -16,6 +16,9 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      # True once the Cloudflare R2 secrets are set in this repository (the same four as the Scorpion desktop repository uses).
+      HAS_R2: ${{ secrets.R2_BUCKET != '' && secrets.R2_ACCOUNT_ID != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -96,3 +99,30 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" out/* --title "Scorpion for Android ${{ steps.ver.outputs.name }}" --prerelease \
             --notes "Scorpion for Android (test build): the AI model runs on the phone. Install the .apk (allow installs from this source when the phone asks), open the app, then Menu > Models to download a model once."
+
+      # A GitHub release holds files up to 2 GB; the website's downloads come from Cloudflare R2, which has no such limit. The APK goes first and
+      # android/latest.json last, so the site never points at a file that is not there yet (scorpionai.tech/android).
+      - name: Copy the APK to Cloudflare R2
+        if: startsWith(github.ref, 'refs/tags/android-v') && env.HAS_R2 == 'true'
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: 'true'
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ENDPOINT: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+        run: |
+          v="${{ steps.ver.outputs.name }}"
+          f="Scorpion-Android-$v.apk"
+          bytes=$(stat -c %s "out/$f")
+          sha=$(sha256sum "out/$f" | cut -d' ' -f1)
+          put() { aws s3 cp "$1" "s3://$R2_BUCKET/android/$v/$2" --endpoint-url "$R2_ENDPOINT" --no-progress; }
+          put "out/$f" "$f"
+          put out/SHA256SUMS-android SHA256SUMS-android
+          printf '{"version":"%s","file":"%s","bytes":%s,"sha256":"%s","date":"%s"}\n' "$v" "$f" "$bytes" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > out/latest.json
+          aws s3 cp out/latest.json "s3://$R2_BUCKET/android/latest.json" --endpoint-url "$R2_ENDPOINT" --no-progress --content-type application/json
+          echo "Copied $f ($bytes bytes) to R2: scorpionai.tech/android now offers $v."
+
+      - name: The APK was not copied to R2 (secrets missing)
+        if: startsWith(github.ref, 'refs/tags/android-v') && env.HAS_R2 != 'true'
+        run: echo "::warning title=Not copied to R2::Add the secrets R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET to this repository (Settings, Secrets and variables, Actions) to put the APK on scorpionai.tech/android. The GitHub release was still made."
