@@ -82,11 +82,15 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
         web.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                 val url = request?.url ?: return null
-                if (url.host != HOST) return reply(403, "Blocked")
+                if (url.host != HOST) {
+                    note("blocked: ${url.host}")
+                    return reply(403, "Blocked")
+                }
                 val path = url.path.orEmpty().trimStart('/').ifEmpty { "orb.html" }
                 return try {
                     WebResourceResponse(mimeOf(path), "utf-8", context.assets.open("orb/$path"))
                 } catch (_: Exception) {
+                    note("missing file: $path")
                     reply(404, "Not found")
                 }
             }
