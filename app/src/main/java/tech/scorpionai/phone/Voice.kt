@@ -3,6 +3,8 @@ package tech.scorpionai.phone
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -110,7 +112,15 @@ class Voice(
         whenIdle = null
     }
 
+    private val handler = Handler(Looper.getMainLooper())
+    private var retries = 0
+
     fun listen() {
+        retries = 0
+        startRecognition()
+    }
+
+    private fun startRecognition() {
         if (!SpeechRecognizer.isRecognitionAvailable(activity) && !onDeviceSpeechAvailable(activity)) {
             onProblem("This phone has no speech recognition service. Install or enable one in the phone's settings.")
             return
@@ -130,6 +140,15 @@ class Voice(
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onError(error: Int) {
+                // "Busy" (8) and "client" (5) come when a recognizer was only just let go of (the wake word listener, for one): wait a
+                // moment and try again, instead of reporting it.
+                if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) && retries < 4) {
+                    retries++
+                    recognizer?.destroy()
+                    recognizer = null
+                    handler.postDelayed({ startRecognition() }, 700)
+                    return
+                }
                 onListening(false)
                 if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) onProblem("Listening failed (code $error).")
             }
@@ -155,6 +174,7 @@ class Voice(
     }
 
     fun stopListening() {
+        handler.removeCallbacksAndMessages(null)
         recognizer?.stopListening()
         onListening(false)
     }

@@ -43,6 +43,7 @@ class MainActivity : Activity() {
     private lateinit var wake: WakeWord
     private var resumed = false
     private val syncRunnable = Runnable { applyWake() }
+    private var wakeHold = false // true between the wake word and the start of listening for the question
     private lateinit var prefs: SharedPreferences
     private lateinit var palette: Palette
     private lateinit var phone: PhoneInfo
@@ -51,6 +52,12 @@ class MainActivity : Activity() {
     private lateinit var titleText: TextView
     private lateinit var menuBtn: Button
     private lateinit var orb: OrbWeb
+    private lateinit var header: LinearLayout
+    private lateinit var bar: LinearLayout
+    private lateinit var orbHolder: FrameLayout
+    private lateinit var micFab: Button
+    private var controlsShown = true // in the orb screen: whether the menu and the text box are showing
+    private val hideControlsRunnable = Runnable { hideControls() }
     private lateinit var caption: TextView
     private lateinit var statusText: TextView
     private lateinit var list: LinearLayout
@@ -115,6 +122,7 @@ class MainActivity : Activity() {
             onListening = { on ->
                 listening = on
                 micBtn.text = if (on) "Stop" else "Talk"
+                micFab.text = micBtn.text
                 refreshOrb()
             },
             onLevel = { v -> if (orb.state == OrbState.LISTENING) orb.level = v },
@@ -191,7 +199,7 @@ class MainActivity : Activity() {
             insets
         }
 
-        val header = LinearLayout(this)
+        header = LinearLayout(this)
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dp(12), dp(8), dp(12), dp(4))
@@ -213,15 +221,25 @@ class MainActivity : Activity() {
         root.addView(header)
 
         // The orb (or the humanoid): small above the chat, or filling the phone in the orb screen. Tap it to talk.
-        orb = OrbWeb(this) { micClicked() }
-        root.addView(orb, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
+        orb = OrbWeb(this) { onOrbTap() }
+        orbHolder = FrameLayout(this)
+        orbHolder.addView(orb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         caption = TextView(this)
-        caption.textSize = 18f
+        caption.textSize = 19f
         caption.gravity = Gravity.CENTER
         caption.maxLines = 7
-        caption.setPadding(dp(20), dp(8), dp(20), dp(12))
+        caption.setPadding(dp(24), dp(14), dp(24), dp(14))
+        caption.setTextColor(0xFFFFFFFF.toInt())
+        val fade = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xCC05070D.toInt()))
+        caption.background = fade
         caption.visibility = View.GONE
-        root.addView(caption)
+        orbHolder.addView(caption, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { bottomMargin = dp(96) })
+        micFab = Button(this)
+        micFab.text = "Talk"
+        micFab.visibility = View.GONE
+        micFab.setOnClickListener { micClicked() }
+        orbHolder.addView(micFab, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32) })
+        root.addView(orbHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         progress.max = 1000
@@ -235,7 +253,7 @@ class MainActivity : Activity() {
         scroll.addView(list)
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val bar = LinearLayout(this)
+        bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(8), dp(4), dp(8), dp(8))
@@ -320,7 +338,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyWake() {
-        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading
+        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading && !wakeHold
         if (want && !wake.active) {
             wake.start()
             if (wake.active) setStatus("Listening: say \"Hey Scorpion\" or \"Scorpion\"")
@@ -335,8 +353,14 @@ class MainActivity : Activity() {
             speakNext = true
             send(rest)
         } else {
+            // The wake word recognizer was only just let go of: starting the next one at once gives "busy" (code 8). Wait a moment, and keep
+            // the wake word listener from starting again meanwhile.
+            wakeHold = true
             chime()
-            voice.listen()
+            ticker.postDelayed({
+                wakeHold = false
+                voice.listen()
+            }, 700)
         }
         syncWake()
     }
@@ -488,11 +512,98 @@ class MainActivity : Activity() {
         orbFull = on
         scroll.visibility = if (on) View.GONE else View.VISIBLE
         caption.visibility = if (on) View.VISIBLE else View.GONE
+        micFab.visibility = if (on) View.VISIBLE else View.GONE
+        moveControls(on)
+        orbHolder.layoutParams = if (on) LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f) else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170))
+        root.setBackgroundColor(if (on) 0xFF05070D.toInt() else palette.bg)
+        immersive(on)
         if (on) {
             caption.text = history.lastOrNull { it.first == "assistant" }?.second ?: ""
-            orb.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            showControls()
         } else {
-            orb.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170))
+            ticker.removeCallbacks(hideControlsRunnable)
+            controlsShown = true
+            header.alpha = 1f
+            bar.alpha = 1f
+            header.visibility = View.VISIBLE
+            bar.visibility = View.VISIBLE
+        }
+    }
+
+    /** In the orb screen the menu bar and the text box float over the orb (it fills the whole phone); otherwise they are in the page as usual. */
+    private fun moveControls(floating: Boolean) {
+        (header.parent as? ViewGroup)?.removeView(header)
+        (bar.parent as? ViewGroup)?.removeView(bar)
+        if (floating) {
+            orbHolder.addView(header, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            orbHolder.addView(bar, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            header.setBackgroundColor(0xB005070D.toInt())
+            bar.setBackgroundColor(0xB005070D.toInt())
+            val keep = View.OnTouchListener { _, _ ->
+                scheduleHide()
+                false
+            }
+            header.setOnTouchListener(keep)
+            bar.setOnTouchListener(keep)
+        } else {
+            header.background = null
+            bar.background = null
+            header.setOnTouchListener(null)
+            bar.setOnTouchListener(null)
+            root.addView(header, 0)
+            root.addView(bar)
+        }
+    }
+
+    /** The menu bar and the text box come back (a tap on the orb), and hide again after a few seconds. */
+    private fun showControls() {
+        controlsShown = true
+        header.visibility = View.VISIBLE
+        bar.visibility = View.VISIBLE
+        header.animate().alpha(1f).setDuration(180).start()
+        bar.animate().alpha(1f).setDuration(180).start()
+        scheduleHide()
+    }
+
+    private fun scheduleHide() {
+        ticker.removeCallbacks(hideControlsRunnable)
+        if (orbFull) ticker.postDelayed(hideControlsRunnable, 4000)
+    }
+
+    private fun hideControls() {
+        if (!orbFull) return
+        // Not while something is being typed, or while the phone is listening for what is said.
+        if (input.hasFocus() || listening) {
+            scheduleHide()
+            return
+        }
+        controlsShown = false
+        header.animate().alpha(0f).setDuration(260).withEndAction { if (!controlsShown) header.visibility = View.GONE }.start()
+        bar.animate().alpha(0f).setDuration(260).withEndAction { if (!controlsShown) bar.visibility = View.GONE }.start()
+    }
+
+    /** A tap on the orb: in the orb screen it shows or hides the controls; above the chat it starts listening. */
+    private fun onOrbTap() {
+        if (!orbFull) {
+            micClicked()
+        } else if (controlsShown) {
+            ticker.removeCallbacks(hideControlsRunnable)
+            hideControls()
+        } else {
+            showControls()
+        }
+    }
+
+    /** Full screen: the status bar and the navigation bar go away (a swipe from the edge brings them back for a moment). */
+    private fun immersive(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = window.insetsController ?: return
+            if (on) {
+                c.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                c.hide(WindowInsets.Type.systemBars())
+            } else {
+                c.show(WindowInsets.Type.systemBars())
+            }
         }
     }
 
@@ -735,28 +846,29 @@ class MainActivity : Activity() {
         val orbColour = ORB_COLOURS.firstOrNull { it.second == orbColourSetting() }?.first ?: "Custom"
         showSheet(this, palette, "Scorpion") {
             section("Model")
-            row("Model", "Choose, download or switch the AI that runs on this phone", model, onClick = { openModels() })
+            row("Model", "Choose, download or switch the AI that runs on this phone", model, icon = "model", onClick = { openModels() })
             section("Appearance")
-            row("Theme", "The colours of the whole app", palette.name, onClick = { openThemes() })
-            row("Orb look", "The 3D orb or the glowing humanoid", look, onClick = { openLooks() })
-            row("Orb colour", null, orbColour, onClick = { openOrbColours() })
-            row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
-            toggle("Orb screen", "The orb fills the phone and the answer shows under it", orbFull, onChange = { on -> setOrbFull(on) })
-            toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
+            row("Theme", "The colours of the whole app", palette.name, icon = "palette", onClick = { openThemes() })
+            row("Orb look", "The 3D orb or the glowing humanoid", look, icon = "orb", onClick = { openLooks() })
+            row("Orb colour", null, orbColour, icon = "sliders", onClick = { openOrbColours() })
+            toggle("Orb screen", "The orb fills the phone; the menu and text box hide by themselves", orbFull, icon = "screen", onChange = { on -> setOrbFull(on) })
+            toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), icon = "hello", onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
             section("Voice")
             toggle(
                 "Always listening",
                 "Say \"Hey Scorpion\" or \"Scorpion\" to talk. Uses the phone's own speech recognition (nothing is sent away) while the app is open, and keeps the screen on",
                 prefs.getBoolean("wake", false),
+                icon = "wave",
                 onChange = { on -> if (!setWake(on)) close() },
             )
-            toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
-            toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
-            row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), onClick = { openSpeeds() })
+            toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), icon = "speaker", onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
+            toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), icon = "mic", onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
+            row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), icon = "speed", onClick = { openSpeeds() })
             section("Chat")
-            row("Clear the conversation", null, null, onClick = { clearChat() })
-            section("About")
-            row("About Scorpion", "Version " + versionName(), null, onClick = { openAbout() })
+            row("Clear the conversation", null, null, icon = "trash", onClick = { clearChat() })
+            section("Help")
+            row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, icon = "orb", onClick = { openOrbDiagnostics() })
+            row("About Scorpion", "Version " + versionName(), null, icon = "info", onClick = { openAbout() })
         }
     }
 
@@ -1046,7 +1158,7 @@ class MainActivity : Activity() {
         statusText.setTextColor(p.sub)
         input.setTextColor(p.text)
         input.setHintTextColor(p.sub)
-        caption.setTextColor(p.text)
+        styleButton(micFab, true)
         progress.progressTintList = ColorStateList.valueOf(p.accent)
         orb.setBackgroundColor(0xFF05070D.toInt()) // the orb is drawn with light: it always sits on a dark panel
         styleButton(menuBtn, false)
