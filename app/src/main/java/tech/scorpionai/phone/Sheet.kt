@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -18,7 +19,63 @@ import android.widget.TextView
 class SheetBuilder(private val activity: Activity, private val p: Palette, private val dialog: Dialog) {
     val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
+    /** Where new rows go: the sheet itself, or a region of it that can be refilled (see [region] and [into]). */
+    private var target: LinearLayout = column
+
     private fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
+
+    /** A part of the sheet whose rows can be replaced later (the list under a row of chips). */
+    fun region(): LinearLayout {
+        val r = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        target.addView(r)
+        return r
+    }
+
+    /** Adds the rows made by [block] into [r] instead of at the end of the sheet. */
+    fun into(r: LinearLayout, block: SheetBuilder.() -> Unit) {
+        val before = target
+        target = r
+        try {
+            block()
+        } finally {
+            target = before
+        }
+    }
+
+    /** A row of round buttons to pick a category from; the one named [selected] is lit. [onSelect] gets the name tapped. */
+    fun chips(labels: List<String>, selected: String, onSelect: (String) -> Unit) {
+        val scroller = HorizontalScrollView(activity)
+        scroller.isHorizontalScrollBarEnabled = false
+        val line = LinearLayout(activity)
+        line.orientation = LinearLayout.HORIZONTAL
+        line.setPadding(dp(16), dp(10), dp(16), dp(6))
+        val views = ArrayList<TextView>()
+        fun paint(current: String) {
+            for (v in views) {
+                val on = v.text.toString() == current
+                val shape = GradientDrawable()
+                shape.cornerRadius = dp(18).toFloat()
+                shape.setColor(if (on) p.accent else (p.sub and 0x00FFFFFF or 0x26000000))
+                v.background = shape
+                v.setTextColor(if (on) p.onAccent else p.text)
+            }
+        }
+        for (label in labels) {
+            val t = TextView(activity)
+            t.text = label
+            t.textSize = 14f
+            t.setPadding(dp(14), dp(8), dp(14), dp(8))
+            t.setOnClickListener {
+                paint(label)
+                onSelect(label)
+            }
+            views.add(t)
+            line.addView(t, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(8) })
+        }
+        paint(selected)
+        scroller.addView(line)
+        target.addView(scroller)
+    }
 
     /** A small heading that starts a group of rows. */
     fun section(text: String) {
@@ -28,7 +85,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         t.letterSpacing = 0.12f
         t.setTextColor(p.accent)
         t.setPadding(dp(20), dp(18), dp(20), dp(4))
-        column.addView(t)
+        target.addView(t)
     }
 
     /** A line of explanation. */
@@ -38,7 +95,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         t.textSize = 13f
         t.setTextColor(p.sub)
         t.setPadding(dp(20), dp(4), dp(20), dp(8))
-        column.addView(t)
+        target.addView(t)
     }
 
     /** A tappable row: a title, a smaller line under it, and a value on the right. The sheet closes first unless [keepOpen]. */
@@ -85,7 +142,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
             if (!keepOpen) dialog.dismiss()
             onClick()
         }
-        column.addView(row)
+        target.addView(row)
     }
 
     /** A row with a switch. */
@@ -114,13 +171,13 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         sw.setOnCheckedChangeListener { _, on -> onChange(on) }
         row.addView(sw)
         row.setOnClickListener { sw.toggle() }
-        column.addView(row)
+        target.addView(row)
     }
 
     fun divider() {
         val v = View(activity)
         v.setBackgroundColor(p.sub and 0x00FFFFFF or 0x22000000)
-        column.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { setMargins(dp(20), dp(6), dp(20), dp(6)) })
+        target.addView(v, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply { setMargins(dp(20), dp(6), dp(20), dp(6)) })
     }
 
     fun close() = dialog.dismiss()

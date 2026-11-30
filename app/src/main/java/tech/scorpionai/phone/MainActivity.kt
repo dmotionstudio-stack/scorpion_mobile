@@ -733,42 +733,93 @@ class MainActivity : Activity() {
         ""
     }
 
-    private fun openModels() {
-        val rec = recommended(phone)
-        val best = bestFit(phone)
+    /** The categories on the Models sheet. */
+    private val modelCategories = listOf(
+        "All", "Installed", "Light", "Medium", "Large", "Most accurate", "Fastest",
+        "Uncensored", "Standard", "Qwen", "DeepSeek", "Gemma", "Llama",
+    )
+
+    private fun openModels(start: String = "All") {
         val current = Brain.loadedPath?.let { File(it).name }
         showSheet(this, palette, "Models") {
-            note("Your phone: " + phone.summary + ". The models run on the phone's processor, so a smaller one answers faster.")
-            section("Built in (works with no internet)")
-            modelRow(builtIn(), current, null)
-            // (The built-in model is the recommended one on most phones: it is not listed twice.)
-            if (rec.file != builtIn().file || best != null) section("Recommended for this phone")
-            if (rec.file != builtIn().file) modelRow(rec, current, "Fast and capable")
-            if (best != null && best.file != rec.file && best.file != builtIn().file) modelRow(best, current, "Best answers this phone can hold (slower)")
-            section("Other models")
-            for (m in CATALOG) {
-                if (!m.bundled && !m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
+            note("Your phone: " + phone.summary + ". The models run on the phone's processor, so a smaller one answers faster. Pick a category:")
+            val list = region()
+            fun fill(category: String) {
+                list.removeAllViews()
+                into(list) { modelsFor(category, current) }
             }
-            section("Uncensored (refusals removed)")
-            for (m in CATALOG) {
-                if (m.uncensored && !m.large) modelRow(m, current, null)
-            }
-            section("Large, 9 billion parameters (the best answers, slow on a phone)")
-            for (m in CATALOG) {
-                if (m.large) modelRow(m, current, null)
-            }
-            val known = CATALOG.map { it.file }.toSet()
-            val own = store.installed().filter { it.name !in known }
-            if (own.isNotEmpty()) {
+            chips(modelCategories, start) { fill(it) }
+            fill(start)
+        }
+    }
+
+    /** One list under the chips: a flat, sorted list for a category, or the grouped list for "All". */
+    private fun SheetBuilder.modelsFor(category: String, current: String?) {
+        fun show(title: String, blurb: String, models: List<ModelInfo>) {
+            section(title)
+            note(blurb)
+            if (models.isEmpty()) note("Nothing here yet.")
+            for (m in models) modelRow(m, current, null)
+        }
+        val all = CATALOG
+        when (category) {
+            "Installed" -> {
+                val here = all.filter { store.isInstalled(it) || it.file == current }
                 section("On this phone")
-                for (f in own) {
-                    row(f.name.removeSuffix(".gguf"), sizeText(f.length()), if (f.name == current) "In use" else "Use", onClick = { loadModel(f) })
-                }
+                if (here.isEmpty()) note("No model yet. The built-in one is copied out on the first start.")
+                for (m in here) modelRow(m, current, null)
+                ownFiles(current)
             }
-            section("More")
-            row("Pick a .gguf file from this phone", "It is copied into the app", null, onClick = { pickFile() })
-            val running = downloading
-            if (running != null) row("Stop the download", running.name, null, onClick = { cancelDownload = true })
+            "Light" -> show("Light: under 1.5 GB", "The quickest, with the simplest answers. Good for short questions.", all.filter { it.light }.sortedBy { it.bytes })
+            "Medium" -> show("Medium: 1.5 to 4.5 GB", "A good balance of answer quality and speed.", all.filter { !it.light && !it.large }.sortedBy { it.bytes })
+            "Large" -> show("Large: 9 billion parameters", "The best answers, but a phone's processor runs them slowly and they need a lot of memory.", all.filter { it.large }.sortedBy { it.bytes })
+            "Most accurate" -> show(
+                "Most accurate first",
+                "More parameters usually means more accurate answers. The biggest ones are slow on a phone; each shows how it fits this one.",
+                all.sortedWith(compareByDescending<ModelInfo> { it.billions }.thenByDescending { it.bytes }),
+            )
+            "Fastest" -> show("Fastest first", "Smaller models answer faster: these are sorted by size, smallest first.", all.sortedBy { it.bytes })
+            "Uncensored" -> show("Uncensored: refusals removed", "These answer almost anything, and can be wrong or unsafe. You are responsible for how you use them.", all.filter { it.uncensored }.sortedBy { it.bytes })
+            "Standard" -> show("Standard", "Models as their makers released them, with their usual safety behaviour.", all.filter { !it.uncensored }.sortedBy { it.bytes })
+            "Qwen", "DeepSeek", "Gemma", "Llama" -> show(category, "Models of the " + category + " kind, smallest first.", all.filter { it.family == category }.sortedBy { it.bytes })
+            else -> {
+                val rec = recommended(phone)
+                val best = bestFit(phone)
+                section("Built in (works with no internet)")
+                modelRow(builtIn(), current, null)
+                // (The built-in model is the recommended one on most phones: it is not listed twice.)
+                if (rec.file != builtIn().file || best != null) section("Recommended for this phone")
+                if (rec.file != builtIn().file) modelRow(rec, current, "Fast and capable")
+                if (best != null && best.file != rec.file && best.file != builtIn().file) modelRow(best, current, "Best answers this phone can hold (slower)")
+                section("Other models")
+                for (m in all) {
+                    if (!m.bundled && !m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
+                }
+                section("Uncensored (refusals removed)")
+                for (m in all) {
+                    if (m.uncensored && !m.large) modelRow(m, current, null)
+                }
+                section("Large, 9 billion parameters (the best answers, slow on a phone)")
+                for (m in all) {
+                    if (m.large) modelRow(m, current, null)
+                }
+                ownFiles(current)
+            }
+        }
+        section("More")
+        row("Pick a .gguf file from this phone", "It is copied into the app", null, onClick = { pickFile() })
+        val running = downloading
+        if (running != null) row("Stop the download", running.name, null, onClick = { cancelDownload = true })
+    }
+
+    /** Model files on the phone that are not in the list (ones that were picked). */
+    private fun SheetBuilder.ownFiles(current: String?) {
+        val known = CATALOG.map { it.file }.toSet()
+        val own = store.installed().filter { it.name !in known }
+        if (own.isEmpty()) return
+        section("Your own files")
+        for (f in own) {
+            row(f.name.removeSuffix(".gguf"), sizeText(f.length()), if (f.name == current) "In use" else "Use", onClick = { loadModel(f) })
         }
     }
 
@@ -779,7 +830,7 @@ class MainActivity : Activity() {
             else -> "Download"
         }
         val fit = fitNote(m, phone)
-        row(m.name, (why ?: m.note) + " - " + sizeText(m.bytes) + (if (fit != null) " - $fit" else ""), state, onClick = {
+        row(m.name, (why ?: m.note) + " - " + (if (m.params.isNotEmpty()) m.params + ", " else "") + sizeText(m.bytes) + ", " + m.accuracy + (if (fit != null) " - $fit" else ""), state, onClick = {
             when {
                 store.isInstalled(m) -> loadModel(store.fileFor(m))
                 store.hasBundled(m) -> useBuiltIn()

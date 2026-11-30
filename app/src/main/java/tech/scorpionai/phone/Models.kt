@@ -21,6 +21,33 @@ data class ModelInfo(
 ) {
     /** The 9 billion parameter models: 5 GB and more, which a phone's processor runs slowly. */
     val large: Boolean get() = bytes >= 4_500_000_000L
+
+    /** Under 1.5 GB: the quickest, with the simplest answers. */
+    val light: Boolean get() = bytes < 1_500_000_000L
+
+    /** The kind of model: Qwen, DeepSeek, Gemma or Llama (read from the name). */
+    val family: String
+        get() = when {
+            name.contains("DeepSeek", ignoreCase = true) -> "DeepSeek"
+            name.contains("Gemma", ignoreCase = true) -> "Gemma"
+            name.contains("Llama", ignoreCase = true) -> "Llama"
+            else -> "Qwen"
+        }
+
+    /** How many billions of parameters it has (read from the name): more usually means more accurate answers. */
+    val billions: Double
+        get() = Regex("(\\d+(?:\\.\\d+)?)B\\b").find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+
+    val params: String get() = if (billions <= 0.0) "" else if (billions == Math.floor(billions)) "%.0fB".format(billions) else "%.1fB".format(billions)
+
+    /** A plain word for how accurate its answers are, from its size. */
+    val accuracy: String
+        get() = when {
+            billions >= 9.0 -> "very accurate"
+            billions >= 3.0 -> "accurate"
+            billions >= 1.5 -> "good"
+            else -> "basic"
+        }
 }
 
 private const val HF = "https://huggingface.co/"
