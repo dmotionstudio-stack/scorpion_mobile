@@ -327,8 +327,7 @@ class MainActivity : Activity() {
         var cut = -1
         for (i in rest.indices) {
             val c = rest[i]
-            val ends = ((c == '.' || c == '!' || c == '?' || c == ':' || c == ';') && (i == rest.length - 1 || rest[i + 1].isWhitespace())) || c == '
-'
+            val ends = ((c == '.' || c == '!' || c == '?' || c == ':' || c == ';') && (i == rest.length - 1 || rest[i + 1].isWhitespace())) || c == '\u000A'
             if (ends) cut = i + 1
         }
         if (cut < 0 && rest.length > 140) {
