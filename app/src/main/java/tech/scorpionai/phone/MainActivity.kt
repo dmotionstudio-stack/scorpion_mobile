@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.provider.Settings
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -49,6 +51,8 @@ class MainActivity : ComponentActivity() {
     private var lastSmileAt = 0L
     private var resumed = false
     private val syncRunnable = Runnable { applyWake() }
+    private var conversing = false // a hands-free conversation: it listens again by itself after each answer
+    private var silentTurns = 0 // turns in a row in which nothing was heard
     private var wakeHold = false // true between the wake word and the start of listening for the question
     private lateinit var prefs: SharedPreferences
     private lateinit var palette: Palette
@@ -112,7 +116,7 @@ class MainActivity : ComponentActivity() {
         Fonts.load(this)
         store = ModelStore(this)
         prefs = getSharedPreferences("scorpion", MODE_PRIVATE)
-        palette = Themes.byId(prefs.getString("theme", null))
+        palette = Themes.resolve(prefs.getString("theme", null), prefs.getString("mode", null), isSystemDark())
         phone = phoneInfo(this)
         buildUi()
         voice = Voice(
@@ -124,17 +128,31 @@ class MainActivity : ComponentActivity() {
             },
             onHeard = { s ->
                 input.setText("")
-                speakNext = true
-                send(s)
+                silentTurns = 0
+                if (conversing && isStopPhrase(s)) {
+                    endConversation("Conversation ended.")
+                } else {
+                    speakNext = true
+                    send(s)
+                }
             },
             onListening = { on ->
                 listening = on
-                micBtn.text = if (on) "Stop" else "Talk"
-                micFab.text = micBtn.text
+                updateTalkButtons()
                 refreshOrb()
             },
             onLevel = { v -> if (orb.state == OrbState.LISTENING) orb.level = v },
-            onProblem = { msg -> toast(msg) },
+            onProblem = { msg ->
+                toast(msg)
+                if (conversing) endConversation("Conversation ended.")
+            },
+            onSilence = {
+                // In a conversation: nothing heard once is fine, twice ends it.
+                if (conversing) {
+                    silentTurns++
+                    if (silentTurns >= 2) endConversation("Conversation ended: I did not hear anything.") else resumeConversation()
+                }
+            },
         )
         orb.look = prefs.getString("look", "classic") ?: "classic"
         orb.onProblem = { msg ->
@@ -148,6 +166,7 @@ class MainActivity : ComponentActivity() {
         wake = WakeWord(
             this,
             onWake = { rest -> heardWakeWord(rest) },
+            onHeardText = { text -> setStatus("Heard: \"" + text.take(60) + "\" (say Hey Scorpion)") },
             onProblem = { msg ->
                 prefs.edit().putBoolean("wake", false).apply()
                 keepScreenOn(false)
@@ -170,6 +189,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
+        if (conversing) endConversation("Conversation ended.")
         applyWake() // the microphone is let go of at once when the app is left
         applyFace() // and so is the camera
         orb.pause()
@@ -438,7 +458,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyWake() {
-        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading && !wakeHold && (!prefs.getBoolean("facegate", false) || faceVisible())
+        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading && !wakeHold && !conversing && (!prefs.getBoolean("facegate", false) || faceVisible())
         if (want && !wake.active) {
             wake.start()
             if (wake.active) setStatus("Listening: say \"Hey Scorpion\" or \"Scorpion\"")
@@ -476,6 +496,16 @@ class MainActivity : ComponentActivity() {
 
     private fun keepScreenOn(on: Boolean) {
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    /** Always listening keeps the microphone on, so it asks first and says what it does: only then the phone's own permission is asked for. */
+    private fun askWake() {
+        AlertDialog.Builder(this)
+            .setTitle("Turn on Always listening?")
+            .setMessage("Scorpion will keep the microphone on, while the app is open, to hear \"Hey Scorpion\".\n\nIt uses only the phone's own speech recognition, so no sound leaves the phone. It also keeps the screen on and uses more battery.\n\nYou can turn it off here at any time.")
+            .setPositiveButton("Turn on") { _, _ -> setWake(true) }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     /** Turns always listening on or off. False when it cannot be turned on (the sheet is closed then). */
@@ -541,12 +571,13 @@ class MainActivity : ComponentActivity() {
         val view = addBubble("...", false)
         updateButtons()
 
-        speakAloud = speakNext && prefs.getBoolean("voice", true)
+        speakAloud = conversing || (speakNext && prefs.getBoolean("voice", true))
         speakNext = false
         spokenTo = 0
         if (speakAloud) voice.startStream {
             speaking = false
             refreshOrb()
+            resumeConversation()
         }
         val messages = buildMessages(path)
         val written = StringBuilder()
@@ -605,6 +636,7 @@ class MainActivity : ComponentActivity() {
         }
         if (orbFull) caption.text = view.text
         updateButtons()
+        if (!speakAloud || text.isEmpty()) resumeConversation()
     }
 
     /** The orb screen: the orb (or humanoid) fills the phone with the answer under it; otherwise it is small above the chat. */
@@ -780,7 +812,15 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- voice
 
+    /**
+     * The Talk button starts a conversation: it listens, answers aloud, and listens again by itself, until End is pressed, a stop word is said
+     * ("stop", "goodbye", "end conversation"), or two turns in a row pass in silence.
+     */
     private fun micClicked() {
+        if (conversing) {
+            endConversation("Conversation ended.")
+            return
+        }
         if (listening) {
             voice.stopListening()
             return
@@ -797,7 +837,46 @@ class MainActivity : ComponentActivity() {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
             return
         }
+        startConversation()
+    }
+
+    private fun startConversation() {
+        conversing = true
+        silentTurns = 0
+        speakNext = true
+        wake.stop()
+        updateTalkButtons()
+        setStatus("Conversation: speak when the orb is green. Press End to stop.")
         voice.listen()
+    }
+
+    private fun endConversation(message: String) {
+        if (!conversing) return
+        conversing = false
+        voice.stopListening()
+        voice.stopSpeaking()
+        speaking = false
+        updateTalkButtons()
+        refreshOrb()
+        setStatus(message)
+    }
+
+    /** After an answer (or a silence): listen again, a moment later so that the end of its own voice is not heard. */
+    private fun resumeConversation() {
+        if (!conversing) return
+        ticker.postDelayed({
+            if (conversing && !generating && !speaking && !listening && !modelLoading) voice.listen()
+        }, 500)
+    }
+
+    private fun isStopPhrase(heard: String): Boolean {
+        val said = heard.lowercase().trim().trimEnd('.', '!', '?', ',')
+        return said in setOf("stop", "stop listening", "end conversation", "end the conversation", "goodbye", "good bye", "bye", "that's all", "thats all", "that is all")
+    }
+
+    private fun updateTalkButtons() {
+        micBtn.text = if (conversing) "End" else "Talk"
+        micFab.text = micBtn.text
     }
 
     @Deprecated("Deprecated in Java")
@@ -807,7 +886,21 @@ class MainActivity : ComponentActivity() {
         if (requestCode == REQ_CAMERA) {
             if (allowed) setFace(true) else toast("Without the camera there is no face tracking.")
         } else if (requestCode == REQ_WAKE) {
-            if (allowed) setWake(true) else toast("Without the microphone I can't listen for you.")
+            if (allowed) {
+                setWake(true)
+            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+                // The phone will not ask again: the only way is the app's page in its settings.
+                AlertDialog.Builder(this)
+                    .setTitle("The microphone is blocked")
+                    .setMessage("Always listening needs the microphone, and the phone is set not to ask again. Open the app's settings, choose Permissions, and allow the Microphone.")
+                    .setPositiveButton("Open settings") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                    }
+                    .setNegativeButton("Not now", null)
+                    .show()
+            } else {
+                toast("Without the microphone I can't listen for you.")
+            }
         } else if (requestCode == REQ_MIC && allowed) {
             voice.listen()
         } else if (requestCode == REQ_MIC) {
@@ -951,6 +1044,7 @@ class MainActivity : ComponentActivity() {
             row("Model", "Choose, download or switch the AI that runs on this phone", model, onClick = { openModels() })
             section("Appearance")
             row("Theme", "The colours of the whole app", palette.name, onClick = { openThemes() })
+            row("Mode", "Dark, light, or as the phone is set", modeName(), onClick = { openModes() })
             row("Orb look", "The 3D orb or the glowing humanoid", look, onClick = { openLooks() })
             row("Orb colour", null, orbColour, onClick = { openOrbColours() })
             toggle("Orb screen", "The orb fills the phone; the menu and text box hide by themselves", orbFull, onChange = { on -> setOrbFull(on) })
@@ -960,7 +1054,14 @@ class MainActivity : ComponentActivity() {
                 "Always listening",
                 "Say \"Hey Scorpion\" or \"Scorpion\" to talk. Uses the phone's own speech recognition (nothing is sent away) while the app is open, and keeps the screen on",
                 prefs.getBoolean("wake", false),
-                onChange = { on -> if (!setWake(on)) close() },
+                onChange = { on ->
+                    if (on) {
+                        close()
+                        askWake()
+                    } else {
+                        setWake(false)
+                    }
+                },
             )
             toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
             toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
@@ -1113,10 +1214,37 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun setTheme(t: Palette) {
-        palette = t
         prefs.edit().putString("theme", t.id).apply()
+        applyPalette()
+    }
+
+    private fun isSystemDark(): Boolean = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    /** The palette for the chosen theme and mode, put on the whole app. */
+    private fun applyPalette() {
+        palette = Themes.resolve(prefs.getString("theme", null), prefs.getString("mode", null), isSystemDark())
         applyTheme()
         applyOrbColour()
+    }
+
+    private fun modeName(): String = when (prefs.getString("mode", null)) {
+        "light" -> "Light"
+        "system" -> "As the phone"
+        else -> "Dark"
+    }
+
+    private fun openModes() {
+        val current = prefs.getString("mode", null) ?: "dark"
+        showSheet(this, palette, "Mode") {
+            note("Each theme comes in a dark and a light form. The light form keeps the theme's accent colour on sand and ink.")
+            section("Choose")
+            for ((id, name) in listOf("dark" to "Dark", "light" to "Light", "system" to "As the phone")) {
+                row(name, null, if (id == current) "Selected" else null, keepOpen = true, onClick = {
+                    prefs.edit().putString("mode", id).apply()
+                    applyPalette()
+                })
+            }
+        }
     }
 
     private fun openOrbDiagnostics() {

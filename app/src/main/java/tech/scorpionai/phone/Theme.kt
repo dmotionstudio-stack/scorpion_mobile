@@ -42,7 +42,45 @@ object Themes {
 
     /** The theme with this id; Classic (the default of the desktop app too) when it is not one of them. */
     fun byId(id: String?): Palette = all.firstOrNull { it.id == id } ?: all[0]
+
+    /**
+     * The theme as it should look in this mode: "dark", "light", or "system" (as the phone is set). Bone is the light theme itself; every other
+     * theme in light mode gets Bone's sand and ink with its own accent, and Bone in dark mode becomes Classic (the same gold on black).
+     */
+    fun resolve(id: String?, mode: String?, systemDark: Boolean): Palette {
+        val theme = byId(id)
+        val dark = when (mode) {
+            "light" -> false
+            "system" -> systemDark
+            else -> true
+        }
+        if (dark) return if (theme.id == "bone") all[0] else theme
+        if (theme.id == "bone") return theme
+        val bone = all.first { it.id == "bone" }
+        val light = luminance(theme.accent) > 0.5
+        return theme.copy(
+            bg = bone.bg,
+            panel = bone.panel,
+            mine = mixColours(bone.bg, theme.accent, 0.2f),
+            bot = bone.bot,
+            text = bone.text,
+            sub = bone.sub,
+            onAccent = if (light) c(0xFF1D1A14) else c(0xFFFFFFFF),
+            line = bone.line,
+            accentText = mixColours(theme.accent2, c(0xFF000000), 0.25f),
+            logoWrap = bone.logoWrap,
+        )
+    }
 }
+
+/** Mixes two colours: [t] of [b] in [a]. */
+fun mixColours(a: Int, b: Int, t: Float): Int {
+    fun ch(shift: Int) = (((a shr shift) and 255) * (1 - t) + ((b shr shift) and 255) * t).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+}
+
+/** How light a colour looks, from 0 (black) to 1 (white). */
+fun luminance(color: Int): Float = (((color shr 16) and 255) * 0.299f + ((color shr 8) and 255) * 0.587f + (color and 255) * 0.114f) / 255f
 
 /** Colours for the orb itself ("theme" follows the app's colour): the accents of the six themes. */
 val ORB_COLOURS = listOf(

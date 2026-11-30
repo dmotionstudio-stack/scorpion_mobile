@@ -23,6 +23,7 @@ class Voice(
     private val onListening: (Boolean) -> Unit,
     private val onLevel: (Float) -> Unit,
     private val onProblem: (String) -> Unit,
+    private val onSilence: () -> Unit = {},
 ) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -233,7 +234,7 @@ class Voice(
                     return
                 }
                 onListening(false)
-                if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) onProblem("Listening failed (code $error).")
+                if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) onSilence() else onProblem("Listening failed (code $error).")
             }
 
             override fun onPartialResults(partialResults: Bundle?) {

@@ -11,6 +11,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import java.util.Locale
 
 /** True when the phone can turn speech into text without sending the sound anywhere (Android 13 and later, with the offline speech pack). */
 fun onDeviceSpeechAvailable(context: Context): Boolean =
@@ -29,6 +30,7 @@ class WakeWord(
     private val activity: Activity,
     private val onWake: (String) -> Unit,
     private val onProblem: (String) -> Unit,
+    private val onHeardText: (String) -> Unit = {},
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val audio = activity.getSystemService(AudioManager::class.java)
@@ -37,7 +39,37 @@ class WakeWord(
     private var running = false
     private var muted = false
 
-    private val phrase = Regex("\\b(?:hey|hi|ok|okay)?\\s*scorpion\\b[,.!?]?\\s*", RegexOption.IGNORE_CASE)
+
+    /** "scorpion" the way a speech recognizer may write it: scorpion, scorpian, skorpion, scorpio, "score pion" ... */
+    private fun isScorpion(word: String): Boolean {
+        val w = word.lowercase().filter { it.isLetter() }
+        if (w.length < 4) return false
+        return w.startsWith("scorp") || w.startsWith("skorp") || distance(w, "scorpion") <= 2
+    }
+
+    /** How many letters have to change to turn [a] into [b]. */
+    private fun distance(a: String, b: String): Int {
+        var previous = IntArray(b.length + 1) { it }
+        for (i in 1..a.length) {
+            val row = IntArray(b.length + 1)
+            row[0] = i
+            for (j in 1..b.length) {
+                row[j] = minOf(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+            }
+            previous = row
+        }
+        return previous[b.length]
+    }
+
+    /** What was said after the wake word in [text] (nothing, or a question), or null when the wake word was not said. */
+    private fun afterWakeWord(text: String): String? {
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        for (i in words.indices) {
+            if (isScorpion(words[i])) return words.drop(i + 1).joinToString(" ")
+            if (i + 1 < words.size && distance((words[i] + words[i + 1]).lowercase().filter { it.isLetter() }, "scorpion") <= 2) return words.drop(i + 2).joinToString(" ")
+        }
+        return null
+    }
     private val streams = intArrayOf(AudioManager.STREAM_MUSIC, AudioManager.STREAM_SYSTEM, AudioManager.STREAM_NOTIFICATION)
 
     val active: Boolean get() = running
@@ -99,20 +131,28 @@ class WakeWord(
             }
 
             override fun onResults(results: Bundle?) {
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                val found = phrase.find(text)
-                if (found == null) {
+                // The recognizer gives several guesses of what was said: any of them may hold the wake word.
+                val guesses = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION).orEmpty()
+                var rest: String? = null
+                for (guess in guesses) {
+                    rest = afterWakeWord(guess)
+                    if (rest != null) break
+                }
+                if (rest == null) {
+                    val first = guesses.firstOrNull().orEmpty()
+                    if (first.isNotBlank()) onHeardText(first) // so that it can be seen what the phone heard
                     again(150)
                 } else {
-                    val rest = text.substring(found.range.last + 1).trim()
                     stop() // the app listens for the question itself now
-                    onWake(rest)
+                    onWake(rest.trim())
                 }
             }
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
         }
         silence(true)
