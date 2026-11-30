@@ -4,13 +4,19 @@
 #
 #   copy-to-r2.sh <version> <folder with Scorpion-Android-<version>.apk and SHA256SUMS-android>
 #
-# Needs AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, R2_BUCKET and R2_ENDPOINT in the environment (the workflows set them from the repository secrets).
+# Needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET in the environment (the workflows set them from the repository secrets).
+# Spaces and line breaks around a secret (they come with a copy and paste) are taken away first: one of them in the account ID made the address invalid.
 # When an upload fails, the tool's own message is shown as an error on the run page (it never holds a secret).
 set -u
 v="$1"
 dir="$2"
 f="Scorpion-Android-$v.apk"
 
+trim() { printf "%s" "$1" | tr -d "[:space:]"; }
+export AWS_ACCESS_KEY_ID="$(trim "${R2_ACCESS_KEY_ID:-}")"
+export AWS_SECRET_ACCESS_KEY="$(trim "${R2_SECRET_ACCESS_KEY:-}")"
+R2_BUCKET="$(trim "${R2_BUCKET:-}")"
+R2_ENDPOINT="https://$(trim "${R2_ACCOUNT_ID:-}").r2.cloudflarestorage.com"
 export AWS_DEFAULT_REGION=auto
 export AWS_EC2_METADATA_DISABLED=true
 # Newer versions of the tool add checksums that R2 does not take: only when a service needs them.
