@@ -25,6 +25,7 @@ class Voice(
 
     // Speaking while the answer is still being written: pieces (sentences) are queued as they are ready, and [whenIdle] runs once the
     // stream is closed and everything queued has been said.
+    private var rate = 1f
     private var pending = 0
     private var streamClosed = true
     private var counter = 0
@@ -35,6 +36,7 @@ class Voice(
             ttsReady = status == TextToSpeech.SUCCESS
             if (ttsReady) {
                 tts?.language = Locale.getDefault()
+                tts?.setSpeechRate(rate)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
 
@@ -49,6 +51,12 @@ class Voice(
                 })
             }
         }
+    }
+
+    /** How fast it talks (1 is normal). */
+    fun setRate(r: Float) {
+        rate = r
+        tts?.setSpeechRate(r)
     }
 
     /** Starts a spoken answer; pieces are added with [enqueue] and the answer is ended with [closeStream]. */

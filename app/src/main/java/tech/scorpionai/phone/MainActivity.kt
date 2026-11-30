@@ -6,6 +6,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -17,8 +19,10 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -34,6 +38,12 @@ class MainActivity : Activity() {
     private lateinit var store: ModelStore
     private lateinit var voice: Voice
     private lateinit var prefs: SharedPreferences
+    private lateinit var palette: Palette
+    private lateinit var phone: PhoneInfo
+    private lateinit var frame: FrameLayout
+    private lateinit var root: LinearLayout
+    private lateinit var titleText: TextView
+    private lateinit var menuBtn: Button
     private lateinit var orb: OrbWeb
     private lateinit var caption: TextView
     private lateinit var statusText: TextView
@@ -78,6 +88,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = ModelStore(this)
         prefs = getSharedPreferences("scorpion", MODE_PRIVATE)
+        palette = Themes.byId(prefs.getString("theme", null))
+        phone = phoneInfo(this)
         buildUi()
         voice = Voice(
             this,
@@ -100,7 +112,8 @@ class MainActivity : Activity() {
             onProblem = { msg -> toast(msg) },
         )
         orb.look = prefs.getString("look", "classic") ?: "classic"
-        orb.accent = prefs.getString("accent", "#6C8CFF") ?: "#6C8CFF"
+        applyOrbColour()
+        voice.setRate(prefs.getFloat("rate", 1f))
         ticker.post(beat)
         loadChat()
         if (history.isEmpty()) {
@@ -134,9 +147,9 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private fun buildUi() {
-        val root = LinearLayout(this)
+        root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(0xFF0B0F1A.toInt())
+        root.setBackgroundColor(palette.bg)
         root.setOnApplyWindowInsetsListener { v, insets ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
@@ -155,20 +168,18 @@ class MainActivity : Activity() {
         val titles = LinearLayout(this)
         titles.orientation = LinearLayout.VERTICAL
         titles.setPadding(dp(8), 0, dp(8), 0)
-        val title = TextView(this)
-        title.text = "Scorpion"
-        title.textSize = 22f
-        title.setTextColor(0xFFFFFFFF.toInt())
+        titleText = TextView(this)
+        titleText.text = "Scorpion"
+        titleText.textSize = 22f
         statusText = TextView(this)
         statusText.textSize = 13f
-        statusText.setTextColor(0xFF9FB0D9.toInt())
-        titles.addView(title)
+        titles.addView(titleText)
         titles.addView(statusText)
         header.addView(titles, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val menu = Button(this)
-        menu.text = "Menu"
-        menu.setOnClickListener { showMenu() }
-        header.addView(menu)
+        menuBtn = Button(this)
+        menuBtn.text = "Menu"
+        menuBtn.setOnClickListener { openMenu() }
+        header.addView(menuBtn)
         root.addView(header)
 
         // The orb (or the humanoid): small above the chat, or filling the phone in the orb screen. Tap it to talk.
@@ -178,7 +189,6 @@ class MainActivity : Activity() {
         caption.textSize = 18f
         caption.gravity = Gravity.CENTER
         caption.maxLines = 7
-        caption.setTextColor(0xFFEAF0FF.toInt())
         caption.setPadding(dp(20), dp(8), dp(20), dp(12))
         caption.visibility = View.GONE
         root.addView(caption)
@@ -201,37 +211,44 @@ class MainActivity : Activity() {
         bar.setPadding(dp(8), dp(4), dp(8), dp(8))
         input = EditText(this)
         input.hint = "Ask anything"
-        input.setHintTextColor(0xFF6F7FA8.toInt())
-        input.setTextColor(0xFFFFFFFF.toInt())
         input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         input.maxLines = 4
         bar.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         micBtn = Button(this)
         micBtn.text = "Talk"
         micBtn.setOnClickListener { micClicked() }
-        bar.addView(micBtn)
+        bar.addView(micBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
         sendBtn = Button(this)
         sendBtn.text = "Send"
         sendBtn.setOnClickListener {
             if (generating) Brain.stop() else send(input.text.toString())
         }
-        bar.addView(sendBtn)
+        bar.addView(sendBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
         root.addView(bar)
 
-        setContentView(root)
+        frame = FrameLayout(this)
+        frame.addView(root, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        setContentView(frame)
+        applyTheme()
+
+        // The welcome: the ball swells in over the app, the name appears, and it all fades away (a tap skips it).
+        if (prefs.getBoolean("welcome", true)) {
+            val splash = Splash(this, palette) { afterWelcome() }
+            frame.addView(splash, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            splash.play()
+        } else {
+            frame.post { afterWelcome() }
+        }
     }
 
     private fun addBubble(text: String, mine: Boolean): TextView {
         val tv = TextView(this)
         tv.text = text
         tv.textSize = 16f
-        tv.setTextColor(0xFFEAF0FF.toInt())
+        tv.tag = if (mine) "mine" else "bot"
         tv.setTextIsSelectable(true)
         tv.setPadding(dp(14), dp(10), dp(14), dp(10))
-        val shape = GradientDrawable()
-        shape.cornerRadius = dp(16).toFloat()
-        shape.setColor(if (mine) 0xFF2B3A67.toInt() else 0xFF1A2236.toInt())
-        tv.background = shape
+        styleBubble(tv, mine)
         val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.gravity = if (mine) Gravity.END else Gravity.START
         lp.topMargin = dp(6)
@@ -366,29 +383,6 @@ class MainActivity : Activity() {
         } else {
             orb.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170))
         }
-    }
-
-    private fun chooseLook() {
-        val names = arrayOf("Orb (3D sphere with rings)", "Humanoid (glowing figure)")
-        AlertDialog.Builder(this)
-            .setTitle("Look")
-            .setItems(names) { _, i ->
-                orb.look = if (i == 1) "humanoid" else "classic"
-                prefs.edit().putString("look", orb.look).apply()
-            }
-            .show()
-    }
-
-    private fun chooseColour() {
-        val names = arrayOf("Blue", "Amber", "Green", "Purple", "Red", "Cyan")
-        val hex = arrayOf("#6C8CFF", "#F0A830", "#35D08A", "#A66CFF", "#FF5C6C", "#2ED3E6")
-        AlertDialog.Builder(this)
-            .setTitle("Colour")
-            .setItems(names) { _, i ->
-                orb.accent = hex[i]
-                prefs.edit().putString("accent", hex[i]).apply()
-            }
-            .show()
     }
 
     private fun speakChunk(chunk: String) {
@@ -579,71 +573,219 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    private fun showModels() {
-        val labels = ArrayList<String>()
-        val actions = ArrayList<() -> Unit>()
-        for (m in CATALOG) {
-            if (store.isInstalled(m)) {
-                labels.add("Use ${m.name} (on this phone)")
-                actions.add({ loadModel(store.fileFor(m)) })
-            } else {
-                labels.add("Download ${m.name}: ${sizeText(m.bytes)}, ${m.note}")
-                actions.add({ confirmDownload(m) })
+    // ---------------------------------------------------------------- menu
+
+    private fun openMenu() {
+        val model = Brain.loadedPath?.let { File(it).name.removeSuffix(".gguf") } ?: "none yet"
+        val look = if (orb.look == "humanoid") "Humanoid" else "Orb"
+        val orbColour = ORB_COLOURS.firstOrNull { it.second == orbColourSetting() }?.first ?: "Custom"
+        showSheet(this, palette, "Scorpion") {
+            section("Model")
+            row("Model", "Choose, download or switch the AI that runs on this phone", model, onClick = { openModels() })
+            section("Appearance")
+            row("Theme", "The colours of the whole app", palette.name, onClick = { openThemes() })
+            row("Orb look", "The 3D orb or the glowing humanoid", look, onClick = { openLooks() })
+            row("Orb colour", null, orbColour, onClick = { openOrbColours() })
+            toggle("Orb screen", "The orb fills the phone and the answer shows under it", orbFull, onChange = { on -> setOrbFull(on) })
+            toggle("Welcome animation", "Shown when the app opens", prefs.getBoolean("welcome", true), onChange = { on -> prefs.edit().putBoolean("welcome", on).apply() })
+            section("Voice")
+            toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
+            row("Voice speed", null, rateName(prefs.getFloat("rate", 1f)), onClick = { openSpeeds() })
+            section("Chat")
+            row("Clear the conversation", null, null, onClick = { clearChat() })
+            section("About")
+            row("About Scorpion", "Version " + versionName(), null, onClick = { openAbout() })
+        }
+    }
+
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: ""
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun openModels() {
+        val rec = recommended(phone)
+        val best = bestFit(phone)
+        val current = Brain.loadedPath?.let { File(it).name }
+        showSheet(this, palette, "Models") {
+            note("Your phone: " + phone.summary + ". The models run on the phone's processor, so a smaller one answers faster.")
+            section("Recommended for this phone")
+            modelRow(rec, current, "Fast and capable")
+            if (best != null && best.file != rec.file) modelRow(best, current, "Best answers this phone can hold (slower)")
+            section("Other models")
+            for (m in CATALOG) {
+                if (!m.uncensored && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
+            }
+            section("Uncensored (refusals removed)")
+            for (m in CATALOG) {
+                if (m.uncensored) modelRow(m, current, null)
+            }
+            val known = CATALOG.map { it.file }.toSet()
+            val own = store.installed().filter { it.name !in known }
+            if (own.isNotEmpty()) {
+                section("On this phone")
+                for (f in own) {
+                    row(f.name.removeSuffix(".gguf"), sizeText(f.length()), if (f.name == current) "In use" else "Use", onClick = { loadModel(f) })
+                }
+            }
+            section("More")
+            row("Pick a .gguf file from this phone", "It is copied into the app", null, onClick = { pickFile() })
+            val running = downloading
+            if (running != null) row("Stop the download", running.name, null, onClick = { cancelDownload = true })
+        }
+    }
+
+    private fun SheetBuilder.modelRow(m: ModelInfo, current: String?, why: String?) {
+        val state = when {
+            m.file == current -> "In use"
+            store.isInstalled(m) -> "Use"
+            else -> "Download"
+        }
+        row(m.name, (why ?: m.note) + " - " + sizeText(m.bytes), state, onClick = {
+            if (store.isInstalled(m)) loadModel(store.fileFor(m)) else confirmDownload(m)
+        })
+    }
+
+    private fun openThemes() {
+        showSheet(this, palette, "Theme") {
+            for (t in Themes.all) {
+                row(t.name, null, if (t.id == palette.id) "Selected" else null, swatch = t.accent, onClick = { setTheme(t) })
             }
         }
-        val known = CATALOG.map { it.file }.toSet()
-        for (f in store.installed()) {
-            if (f.name !in known) {
-                labels.add("Use ${f.name}")
-                actions.add({ loadModel(f) })
+    }
+
+    private fun setTheme(t: Palette) {
+        palette = t
+        prefs.edit().putString("theme", t.id).apply()
+        applyTheme()
+        applyOrbColour()
+    }
+
+    private fun openLooks() {
+        showSheet(this, palette, "Orb look") {
+            row("Orb", "A 3D sphere with rings of light", if (orb.look != "humanoid") "Selected" else null, onClick = { setLook("classic") })
+            row("Humanoid", "A glowing figure that turns and nods", if (orb.look == "humanoid") "Selected" else null, onClick = { setLook("humanoid") })
+        }
+    }
+
+    private fun setLook(look: String) {
+        orb.look = look
+        prefs.edit().putString("look", look).apply()
+    }
+
+    private fun orbColourSetting(): String = prefs.getString("accent", "theme") ?: "theme"
+
+    private fun applyOrbColour() {
+        val s = orbColourSetting()
+        orb.accent = if (s == "theme") palette.accentHex else s
+    }
+
+    private fun openOrbColours() {
+        showSheet(this, palette, "Orb colour") {
+            for ((name, value) in ORB_COLOURS) {
+                val shown = if (value == "theme") palette.accent else Color.parseColor(value)
+                row(name, null, if (value == orbColourSetting()) "Selected" else null, swatch = shown, onClick = {
+                    prefs.edit().putString("accent", value).apply()
+                    applyOrbColour()
+                })
             }
         }
-        labels.add("Pick a .gguf file from this phone")
-        actions.add({ pickFile() })
-        if (downloading != null) {
-            labels.add("Stop the download")
-            actions.add({ cancelDownload = true })
+    }
+
+    private fun rateName(r: Float): String = when {
+        r < 0.9f -> "Slow"
+        r < 1.1f -> "Normal"
+        r < 1.4f -> "Fast"
+        else -> "Very fast"
+    }
+
+    private fun openSpeeds() {
+        val rate = prefs.getFloat("rate", 1f)
+        showSheet(this, palette, "Voice speed") {
+            for (r in listOf(0.8f, 1.0f, 1.25f, 1.5f)) {
+                row(rateName(r), null, if (rateName(r) == rateName(rate)) "Selected" else null, onClick = {
+                    prefs.edit().putFloat("rate", r).apply()
+                    voice.setRate(r)
+                })
+            }
         }
+    }
+
+    private fun clearChat() {
+        history.clear()
+        list.removeAllViews()
+        saveChat()
+        addBubble("Cleared. What shall we talk about?", false)
+        if (orbFull) caption.text = ""
+    }
+
+    private fun openAbout() {
+        showSheet(this, palette, "About Scorpion") {
+            note("The model runs on this phone with llama.cpp. Chats are kept only in this app, and the internet is used only to download a model you choose. Tap the orb to talk to it.")
+            note("The orb and the humanoid are from Scorpion for desktop: the orb by Sagar Tamang (MIT licence), drawn with three.js (MIT licence).")
+            note("Version " + versionName())
+        }
+    }
+
+    /** First start with no model: say what suits this phone, and offer to download it. */
+    private fun offerRecommended() {
+        val m = recommended(phone)
         AlertDialog.Builder(this)
-            .setTitle("Models")
-            .setItems(labels.toTypedArray()) { _, i -> actions[i]() }
+            .setTitle("A model for your phone")
+            .setMessage("This phone has " + phone.summary + ". I recommend " + m.name + " (" + sizeText(m.bytes) + "): " + m.note + ". Download it now? Use Wi-Fi.")
+            .setPositiveButton("Download") { _, _ -> startDownload(m) }
+            .setNeutralButton("Choose another") { _, _ -> openModels() }
+            .setNegativeButton("Later", null)
             .show()
     }
 
-    private fun showMenu() {
-        val voiceOn = prefs.getBoolean("voice", true)
-        val labels = arrayOf(
-            "Models",
-            if (orbFull) "Back to the chat" else "Orb screen (the orb fills the phone)",
-            "Look: orb or humanoid",
-            "Colour",
-            if (voiceOn) "Voice replies: on (tap to turn off)" else "Voice replies: off (tap to turn on)",
-            "Clear the conversation",
-            "About",
-        )
-        AlertDialog.Builder(this)
-            .setItems(labels) { _, i ->
-                when (i) {
-                    0 -> showModels()
-                    1 -> setOrbFull(!orbFull)
-                    2 -> chooseLook()
-                    3 -> chooseColour()
-                    4 -> prefs.edit().putBoolean("voice", !voiceOn).apply()
-                    5 -> {
-                        history.clear()
-                        list.removeAllViews()
-                        saveChat()
-                        addBubble("Cleared. What shall we talk about?", false)
-                        if (orbFull) caption.text = ""
-                    }
-                    6 -> AlertDialog.Builder(this)
-                        .setTitle("Scorpion")
-                        .setMessage("The model runs on this phone with llama.cpp. Chats are kept only in this app. Tap the orb to talk to it.\n\nThe orb and the humanoid are from Scorpion for desktop (orb by Sagar Tamang, MIT licence; drawn with three.js, MIT licence).")
-                        .setPositiveButton("OK", null)
-                        .show()
-                }
-            }
-            .show()
+    private fun afterWelcome() {
+        if (Brain.loadedPath == null && prefs.getString("model", null) == null && store.installed().isEmpty() && downloading == null) offerRecommended()
+    }
+
+    // ---------------------------------------------------------------- colours
+
+    private fun applyTheme() {
+        val p = palette
+        root.setBackgroundColor(p.bg)
+        titleText.setTextColor(p.text)
+        statusText.setTextColor(p.sub)
+        input.setTextColor(p.text)
+        input.setHintTextColor(p.sub)
+        caption.setTextColor(p.text)
+        progress.progressTintList = ColorStateList.valueOf(p.accent)
+        orb.setBackgroundColor(0xFF05070D.toInt()) // the orb is drawn with light: it always sits on a dark panel
+        styleButton(menuBtn, false)
+        styleButton(micBtn, false)
+        styleButton(sendBtn, true)
+        for (i in 0 until list.childCount) {
+            val v = list.getChildAt(i)
+            if (v is TextView) styleBubble(v, v.tag == "mine")
+        }
+        val light = (Color.red(p.bg) * 299 + Color.green(p.bg) * 587 + Color.blue(p.bg) * 114) / 1000 > 140
+        if (Build.VERSION.SDK_INT >= 30) {
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (light) mask else 0, mask)
+        }
+    }
+
+    private fun styleButton(b: Button, primary: Boolean) {
+        val shape = GradientDrawable()
+        shape.cornerRadius = dp(22).toFloat()
+        shape.setColor(if (primary) palette.accent else palette.panel)
+        b.background = shape
+        b.setTextColor(if (primary) palette.onAccent else palette.text)
+        b.isAllCaps = false
+        b.setPadding(dp(18), dp(8), dp(18), dp(8))
+    }
+
+    private fun styleBubble(tv: TextView, mine: Boolean) {
+        val shape = GradientDrawable()
+        shape.cornerRadius = dp(16).toFloat()
+        shape.setColor(if (mine) palette.mine else palette.bot)
+        tv.background = shape
+        tv.setTextColor(palette.text)
     }
 
     companion object {
