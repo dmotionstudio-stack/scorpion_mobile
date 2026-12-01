@@ -100,8 +100,18 @@ jobs:
       - name: The API key
         run: |
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s\n' "$KEYP8" | tr -d '\r' > "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8"
-          grep -q -- '-----BEGIN' "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8" || { echo "::error::APPSTORE_KEY_P8 does not look like a .p8 key (it has to start with -----BEGIN PRIVATE KEY-----)"; exit 1; }
+          printf '%s\n' "$KEYP8" | tr -d '\r' > "$RUNNER_TEMP/raw.txt"
+          # What arrived (only its size, never its text): a real .p8 key is about 250 characters on 3 lines, 5 with the first and last line.
+          echo "::notice title=Key check::APPSTORE_KEY_P8 is $(wc -c < "$RUNNER_TEMP/raw.txt" | tr -d ' ') characters on $(grep -c '' "$RUNNER_TEMP/raw.txt") lines"
+          if grep -q -- '-----BEGIN' "$RUNNER_TEMP/raw.txt"; then
+            cp "$RUNNER_TEMP/raw.txt" "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8"
+          else
+            # The key was pasted without its first and last line: put them back.
+            { echo '-----BEGIN PRIVATE KEY-----'; tr -d ' \n' < "$RUNNER_TEMP/raw.txt" | fold -w 64; echo; echo '-----END PRIVATE KEY-----'; } > "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8"
+          fi
+          rm -f "$RUNNER_TEMP/raw.txt"
+          # The body of every Apple key starts with MIG.
+          sed -n 2p "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8" | grep -q '^MIG' || { echo "::error::APPSTORE_KEY_P8 is not an Apple .p8 key: open the downloaded AuthKey_....p8 file in Notepad, select all, copy, and paste all of it as the secret"; exit 1; }
 
       - name: Make the project
         working-directory: ios
