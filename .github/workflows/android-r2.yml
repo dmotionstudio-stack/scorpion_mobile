@@ -5,6 +5,7 @@ name: Copy the Android app to R2
 # version it holds is copied). The Android workflow does the same copy at the end of a release build.
 on:
   push:
+    branches: [main]
     paths: ['.github/r2-copy.txt']
   workflow_dispatch:
     inputs:

@@ -1,2 +1,1 @@
-0.1.6
-retry: the secrets are trimmed before use
+0.1.7
