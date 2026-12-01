@@ -60,3 +60,91 @@ jobs:
             grep -E 'error:|warning: unable|ld: ' ../build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
             exit "$code"
           fi
+
+  # A pushed tag ios-v0.1.0 builds a signed app and uploads it to TestFlight. Needs the four secrets APPLE_TEAM_ID, APPSTORE_ISSUER_ID,
+  # APPSTORE_KEY_ID and APPSTORE_KEY_P8 (the App Store Connect API key makes Xcode create the certificate and the profile by itself).
+  testflight:
+    if: startsWith(github.ref, 'refs/tags/ios-v')
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TEAM: ${{ secrets.APPLE_TEAM_ID }}
+      ISSUER: ${{ secrets.APPSTORE_ISSUER_ID }}
+      KEYID: ${{ secrets.APPSTORE_KEY_ID }}
+      KEYP8: ${{ secrets.APPSTORE_KEY_P8 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the secrets
+        run: |
+          for n in TEAM ISSUER KEYID KEYP8; do
+            if [ -z "${!n}" ]; then echo "::error title=Missing secret::$n is empty: add APPLE_TEAM_ID, APPSTORE_ISSUER_ID, APPSTORE_KEY_ID and APPSTORE_KEY_P8 as repository secrets"; exit 1; fi
+          done
+
+      - name: Tools
+        run: brew install xcodegen
+
+      - name: The orb files and the model engine
+        run: |
+          mkdir -p ios/Resources ios/Frameworks
+          rm -rf ios/Resources/orb
+          cp -R app/src/main/assets/orb ios/Resources/orb
+          curl -fL --retry 4 -o /tmp/llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/b12870/llama-b12870-xcframework.zip"
+          unzip -q /tmp/llama.zip -d /tmp/llama
+          found="$(find /tmp/llama -name llama.xcframework -maxdepth 4 | head -1)"
+          test -n "$found"
+          rm -rf ios/Frameworks/llama.xcframework
+          cp -R "$found" ios/Frameworks/llama.xcframework
+
+      - name: The API key
+        run: |
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$KEYP8" | tr -d '\r' > "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8"
+          grep -q -- '-----BEGIN' "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8" || { echo "::error::APPSTORE_KEY_P8 does not look like a .p8 key (it has to start with -----BEGIN PRIVATE KEY-----)"; exit 1; }
+
+      - name: Make the project
+        working-directory: ios
+        run: |
+          v="${GITHUB_REF_NAME#ios-v}"
+          sed -i '' "s/MARKETING_VERSION: \"0.1.0\"/MARKETING_VERSION: \"$v\"/; s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$GITHUB_RUN_NUMBER\"/" project.yml
+          xcodegen generate
+
+      - name: Archive (signed by Xcode with the API key)
+        working-directory: ios
+        run: |
+          set +e
+          xcodebuild archive -project Scorpion.xcodeproj -scheme Scorpion -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Scorpion.xcarchive" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8" -authenticationKeyID "$KEYID" -authenticationKeyIssuerID "$ISSUER" \
+            DEVELOPMENT_TEAM="$TEAM" CODE_SIGN_STYLE=Automatic 2>&1 | tee ../archive.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E 'error:|No profiles|Provisioning|signing|Signing' ../archive.log | sort -u | head -30 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
+            exit "$code"
+          fi
+
+      - name: Upload to TestFlight
+        working-directory: ios
+        run: |
+          set +e
+          cat > "$RUNNER_TEMP/export.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>teamID</key><string>$TEAM</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>uploadSymbols</key><true/>
+          </dict></plist>
+          PLIST
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/Scorpion.xcarchive" -exportOptionsPlist "$RUNNER_TEMP/export.plist" \
+            -exportPath "$RUNNER_TEMP/export" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_${KEYID}.p8" -authenticationKeyID "$KEYID" -authenticationKeyIssuerID "$ISSUER" 2>&1 | tee ../export.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E 'error:|Error|ERROR|rejected|Invalid' ../export.log | sort -u | head -30 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
+            exit "$code"
+          fi
+          echo "::notice title=TestFlight::Uploaded ${GITHUB_REF_NAME} to App Store Connect: it shows in TestFlight after Apple has processed it (a few minutes)."
