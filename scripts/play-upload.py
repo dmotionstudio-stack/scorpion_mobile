@@ -57,13 +57,24 @@ def main():
         return code
 
 
+    def run(status):
+        # Saving anything in the Play Console while the bundle is going up (it takes minutes) makes Google refuse the commit: start again with a new edit.
+        for attempt in range(1, 4):
+            try:
+                return publish(status)
+            except HttpError as error:
+                if "outside of this edit" in str(error).lower() and attempt < 3:
+                    print("A change was made in the Play Console during the upload: trying again with a new edit (%d of 3)" % (attempt + 1), flush=True)
+                    continue
+                raise
+
     try:
-        code = publish("completed")
+        code = run("completed")
         print("::notice title=Google Play::version code %s is on the %s track" % (code, track))
     except HttpError as error:
         text = str(error)
         if "draft" in text.lower():
-            code = publish("draft")
+            code = run("draft")
             print("::notice title=Google Play::version code %s is on the %s track as a DRAFT (the app is still a draft in the Play Console): open the release there and start the rollout" % (code, track))
         else:
             print("::error title=Google Play upload failed::" + text.replace("\n", " ")[:600])
