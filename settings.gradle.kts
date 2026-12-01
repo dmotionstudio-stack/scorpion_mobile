@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 rootProject.name = "scorpion-android"
 include(":app")
 include(":voicepack")
+include(":modelpack")

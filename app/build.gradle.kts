@@ -38,7 +38,7 @@ android {
             }
         }
     }
-    if (playBundle) assetPacks += listOf(":voicepack")
+    if (playBundle) assetPacks += listOf(":voicepack", ":modelpack")
 
     buildTypes {
         release {
@@ -79,4 +79,10 @@ dependencies {
     // The natural voice: sherpa-onnx (fetched by the build into app/libs, see .github/workflows/android.yml) and the unpacker of its model download.
     implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
     implementation("org.apache.commons:commons-compress:1.28.0")
+
+    // Google Play Billing: the one-time purchase that unlocks the other models (used only in the Google Play build).
+    implementation("com.android.billingclient:billing:8.0.0")
+
+    // Google Play Asset Delivery: reads the built-in model that Google Play downloads after the install (Google Play build).
+    implementation("com.google.android.play:asset-delivery:2.3.0")
 }

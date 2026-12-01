@@ -55,6 +55,26 @@ jobs:
           tar -xjf /tmp/kokoro.tar.bz2 --strip-components=1 -C voicepack/src/main/assets/neural/kokoro --wildcards '*/model.int8.onnx' '*/voices.bin' '*/tokens.txt' '*/lexicon-us-en.txt' '*/lexicon-gb-en.txt'
           ls -l voicepack/src/main/assets/neural/kokoro
 
+      # The built-in model goes into the fast-follow asset pack: Google Play downloads it right after the app is installed.
+      - name: Cache the built-in model
+        id: model
+        uses: actions/cache@v4
+        with:
+          path: modelpack/src/main/assets/models
+          key: play-model-Qwen3-1.7B-Q4_K_M
+
+      - name: Fetch the built-in model
+        if: steps.model.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p modelpack/src/main/assets/models
+          curl -fL --retry 4 --retry-delay 5 -o modelpack/src/main/assets/models/Qwen3-1.7B-Q4_K_M.gguf "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
+
+      - name: Check the built-in model
+        run: |
+          size=$(stat -c %s modelpack/src/main/assets/models/Qwen3-1.7B-Q4_K_M.gguf)
+          echo "built-in model: $size bytes"
+          test "$size" = "1107409472"
+
       - name: The upload key
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}

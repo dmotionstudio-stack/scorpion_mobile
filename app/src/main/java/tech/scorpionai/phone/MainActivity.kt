@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: ModelStore
     private lateinit var voice: Voice
     private lateinit var neural: NeuralVoice
+    private lateinit var unlock: Unlock
+    private val playModel by lazy { PlayModel(this) }
     private lateinit var wake: WakeWord
     private lateinit var face: FaceTrack
     private var faceCount = 0 // how many faces the camera sees
@@ -165,6 +167,8 @@ class MainActivity : ComponentActivity() {
         voice.setRate(prefs.getFloat("rate", 1f))
         voice.setPitch(prefs.getFloat("pitch", 1f))
         voice.useVoice(prefs.getString("tts_voice", null))
+        unlock = Unlock(this, prefs) { refreshUnlockDialog() }
+        unlock.start()
         neural = NeuralVoice(this)
         neural.speakerId = prefs.getInt("neural_speaker", 3)
         neural.speed = prefs.getFloat("rate", 1f)
@@ -221,6 +225,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        unlock.restore()
         orb.resume()
         syncWake()
         applyFace()
@@ -231,6 +236,7 @@ class MainActivity : ComponentActivity() {
         wake.stop()
         face.stop()
         voice.close()
+        unlock.close()
         Brain.stop()
         orb.destroy()
         super.onDestroy()
@@ -1000,7 +1006,55 @@ class MainActivity : ComponentActivity() {
         intro = panel
     }
 
+    private var unlockDialog: AlertDialog? = null
+    private var unlockFor: ModelInfo? = null
+
+    /** The first model (the one that used to be built in) is free; in the Google Play build the others need the one-time unlock. */
+    private fun needsUnlock(m: ModelInfo): Boolean = BuildConfig.STORE && !m.bundled && !unlock.unlocked
+
+    private fun showUnlock(m: ModelInfo) {
+        unlockFor = m
+        unlockDialog?.dismiss()
+        unlockDialog = AlertDialog.Builder(this)
+            .setTitle("Unlock every model")
+            .setMessage(unlockText())
+            .setPositiveButton(if (unlock.price.isEmpty()) "Unlock" else "Unlock for " + unlock.price, null)
+            .setNeutralButton("Restore my purchase", null)
+            .setNegativeButton("Not now", null)
+            .create()
+        unlockDialog?.setOnShowListener {
+            // These two keep the dialog open (the answer from Google Play comes a moment later).
+            unlockDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { unlock.buy() }
+            unlockDialog?.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { unlock.restore() }
+        }
+        unlockDialog?.show()
+    }
+
+    private fun unlockText(): String =
+        "Scorpion comes with a free model that runs on your phone. One purchase, once, lets you download all the others: bigger and smarter ones. They all run on the phone, so what you say stays there." +
+            (if (unlock.message.isNotEmpty()) "\n\n" + unlock.message else "")
+
+    /** Called when Google Play answers: the price, the purchase made, or a problem. */
+    private fun refreshUnlockDialog() {
+        val d = unlockDialog
+        if (d != null && d.isShowing) {
+            if (unlock.unlocked) {
+                d.dismiss()
+                toast("Unlocked. Thank you!")
+                unlockFor?.let { confirmDownload(it) }
+                unlockFor = null
+            } else {
+                d.setMessage(unlockText())
+                d.getButton(AlertDialog.BUTTON_POSITIVE)?.text = if (unlock.price.isEmpty()) "Unlock" else "Unlock for " + unlock.price
+            }
+        }
+    }
+
     private fun confirmDownload(m: ModelInfo) {
+        if (needsUnlock(m)) {
+            showUnlock(m)
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("Download ${m.name}?")
             .setMessage(
@@ -1014,6 +1068,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startDownload(m: ModelInfo) {
+        if (needsUnlock(m)) {
+            showUnlock(m)
+            return
+        }
         if (downloading != null) {
             toast("A download is already running.")
             return
@@ -1249,6 +1307,7 @@ class MainActivity : ComponentActivity() {
             when {
                 store.isInstalled(m) -> loadModel(store.fileFor(m))
                 store.hasBundled(m) -> useBuiltIn()
+                BuildConfig.STORE && m.bundled -> useFromPlay()
                 else -> confirmDownload(m)
             }
         })
@@ -1536,12 +1595,16 @@ class MainActivity : ComponentActivity() {
 
     private fun afterWelcome() {
         // With the built-in model there is something to talk to already: the better model is offered once it is ready (offerUpgrade).
-        if (store.hasBundled(builtIn())) return
+        if (store.hasBundled(builtIn()) || BuildConfig.STORE) return // (in the Google Play build the model comes from Google Play: see useBuiltIn)
         if (Brain.loadedPath == null && prefs.getString("model", null) == null && store.installed().isEmpty() && downloading == null) offerRecommended()
     }
 
     /** The model that came with the app, ready to use: copied out of the app the first time, then loaded. */
     private fun useBuiltIn() {
+        if (BuildConfig.STORE) {
+            useFromPlay()
+            return
+        }
         val m = builtIn()
         if (!store.hasBundled(m)) {
             setStatus("No model yet: open Menu, then Models.")
@@ -1578,6 +1641,51 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }.start()
+    }
+
+    /** The Google Play build: the built-in model is delivered by Google Play (a download that starts by itself after the install); it is used where Play puts it. */
+    private fun useFromPlay() {
+        playModel.file()?.let {
+            loadModel(it)
+            return
+        }
+        modelLoading = true
+        progress.progress = 0
+        progress.visibility = View.VISIBLE
+        setStatus("Google Play is getting the built-in model (first start only) ...")
+        showIntro()
+        intro?.setStatus("Google Play is getting the built-in model (first start only) ...")
+        intro?.setProgress(0f)
+        updateButtons()
+        playModel.fetch(
+            onProgress = { done, total, text ->
+                runOnUiThread {
+                    val f = if (total > 0) done.toFloat() / total else 0f
+                    progress.progress = (f * 1000).toInt()
+                    intro?.setProgress(f)
+                    val line = if (total > 0) text + " " + sizeText(done) + " of " + sizeText(total) else text
+                    setStatus(line)
+                    intro?.setStatus(line)
+                }
+            },
+            onDone = { file ->
+                runOnUiThread {
+                    progress.visibility = View.GONE
+                    modelLoading = false
+                    loadModel(file)
+                }
+            },
+            onFail = { problem ->
+                runOnUiThread {
+                    progress.visibility = View.GONE
+                    modelLoading = false
+                    setStatus(problem)
+                    intro?.failed(problem)
+                    updateButtons()
+                    if (Brain.loadedPath == null && downloading == null) offerRecommended()
+                }
+            },
+        )
     }
 
     /** Once, after the built-in model is running: say that a better one is there to download when there is Wi-Fi. */
