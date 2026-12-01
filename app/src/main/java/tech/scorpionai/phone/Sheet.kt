@@ -298,6 +298,9 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
 
     val builder = SheetBuilder(activity, p, dialog)
     builder.content()
+    // On a tablet the page is a column in the middle, not stretched across the whole screen.
+    val pageWidth = if (activity.resources.configuration.smallestScreenWidthDp >= 600) dp(680) else ViewGroup.LayoutParams.MATCH_PARENT
+    fun centred(h: Int) = LinearLayout.LayoutParams(pageWidth, h).apply { gravity = Gravity.CENTER_HORIZONTAL }
 
     val page = LinearLayout(activity)
     page.orientation = LinearLayout.VERTICAL
@@ -333,17 +336,17 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
     closeText.setPadding(dp(12), dp(12), 0, dp(12))
     closeText.setOnClickListener { dialog.dismiss() }
     top.addView(closeText)
-    page.addView(top)
+    page.addView(top, centred(ViewGroup.LayoutParams.WRAP_CONTENT))
     val rule = View(activity)
     rule.setBackgroundColor(p.text and 0x00FFFFFF or 0x66000000)
-    page.addView(rule, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(2)).apply { setMargins(dp(24), 0, dp(24), 0) })
+    page.addView(rule, centred(dp(2)).apply { setMargins(dp(24), 0, dp(24), 0) })
 
     val scroller = ScrollView(activity)
     scroller.addView(builder.column)
     scroller.setPadding(0, 0, 0, dp(40))
     scroller.clipToPadding = false
     scroller.isVerticalScrollBarEnabled = false
-    page.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+    page.addView(scroller, LinearLayout.LayoutParams(pageWidth, 0, 1f).apply { gravity = Gravity.CENTER_HORIZONTAL })
 
     dialog.setContentView(page)
     val w = dialog.window

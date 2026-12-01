@@ -286,7 +286,9 @@ class MainActivity : ComponentActivity() {
         orbHolder.addView(orb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         caption = TextView(this)
         caption.typeface = Fonts.display
-        caption.textSize = 23f
+        val tablet = resources.configuration.smallestScreenWidthDp >= 600
+        caption.textSize = if (tablet) 32f else 23f
+        caption.maxWidth = dp(if (tablet) 760 else 600)
         caption.setLineSpacing(0f, 1.1f)
         caption.gravity = Gravity.CENTER
         caption.maxLines = 7
@@ -295,7 +297,7 @@ class MainActivity : ComponentActivity() {
         val fade = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xCC05070D.toInt()))
         caption.background = fade
         caption.visibility = View.GONE
-        orbHolder.addView(caption, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM).apply { bottomMargin = dp(96) })
+        orbHolder.addView(caption, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(96) })
         micFab = Button(this)
         micFab.text = "Talk"
         micFab.visibility = View.GONE
