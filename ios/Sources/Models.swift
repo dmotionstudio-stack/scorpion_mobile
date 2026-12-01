@@ -8,6 +8,8 @@ struct ModelInfo: Identifiable, Hashable {
     let file: String
     let uncensored: Bool
     var id: String { file }
+    /// The first model is free; the others need the one-time unlock.
+    var free: Bool { file == "Qwen3-1.7B-Q4_K_M.gguf" }
 }
 
 private let hf = "https://huggingface.co/"

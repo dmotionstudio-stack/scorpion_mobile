@@ -81,6 +81,8 @@ struct TypeView: View {
 
 struct MenuView: View {
     @EnvironmentObject var app: AppModel
+    @EnvironmentObject var store: Store
+    @State private var showPaywall = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -99,6 +101,8 @@ struct MenuView: View {
                                     Button("Use") { app.use(m); dismiss() }
                                 } else if app.progress != nil && app.downloadingName == m.name {
                                     Button("Stop download") { app.cancelDownload() }
+                                } else if !m.free && !store.unlocked {
+                                    Button("Unlock to download") { showPaywall = true }
                                 } else {
                                     Button("Download") { app.download(m); dismiss() }.disabled(app.progress != nil)
                                 }
@@ -133,6 +137,50 @@ struct MenuView: View {
             }
             .navigationTitle("Scorpion")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } } }
+        }
+        .navigationViewStyle(.stack)
+        .sheet(isPresented: $showPaywall) { PaywallView().environmentObject(store) }
+    }
+}
+
+struct PaywallView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                Text("Unlock every model")
+                    .font(.system(size: 30, design: .serif))
+                    .multilineTextAlignment(.center)
+                Text("Scorpion comes with a free model that runs on your phone. One purchase, once, lets you download all the others: bigger and smarter ones, and the uncensored ones. They all run on the phone, so what you say stays there.")
+                    .font(.body)
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(.secondary)
+                if store.unlocked {
+                    Text("Unlocked. Thank you.").font(.headline).foregroundColor(.green)
+                    Button("Done") { dismiss() }.buttonStyle(.borderedProminent)
+                } else {
+                    Button {
+                        Task { await store.buy() }
+                    } label: {
+                        Text(store.price.isEmpty ? "Unlock" : "Unlock for " + store.price).frame(maxWidth: 320)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(store.busy)
+                    Button("Restore my purchase") { Task { await store.restore() } }.disabled(store.busy)
+                }
+                if store.busy { ProgressView() }
+                if !store.message.isEmpty {
+                    Text(store.message).font(.footnote).foregroundColor(.secondary).multilineTextAlignment(.center)
+                }
+                Spacer()
+            }
+            .padding(24)
+            .navigationTitle("Unlock")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         }
         .navigationViewStyle(.stack)
     }

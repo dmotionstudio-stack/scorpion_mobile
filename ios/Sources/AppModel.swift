@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
     @Published var tick = 0 // changes when a model is added or removed, so the lists redraw
 
     let orb = OrbController()
+    private let store: Store
     private let engine = LlamaEngine()
     private let speech = SpeechController()
     private var messages: [ChatMessage] = []
@@ -31,7 +32,8 @@ final class AppModel: ObservableObject {
     private var modelReady = false
     private let defaults = UserDefaults.standard
 
-    init() {
+    init(store: Store) {
+        self.store = store
         look = defaults.string(forKey: "look") ?? "classic"
         readAloud = defaults.object(forKey: "voice") as? Bool ?? true
         speed = defaults.object(forKey: "speed") as? Double ?? Double(AVSpeechUtteranceDefaultSpeechRate)
@@ -72,6 +74,10 @@ final class AppModel: ObservableObject {
 
     func download(_ m: ModelInfo) {
         if ModelStore.shared.busy { return }
+        if !m.free && !store.unlocked {
+            status = "Unlock Scorpion to download this model."
+            return
+        }
         downloadingName = m.name
         progress = 0
         status = "Downloading \(m.name) ..."
