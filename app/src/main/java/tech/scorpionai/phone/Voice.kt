@@ -213,6 +213,8 @@ class Voice(
 
     private val handler = Handler(Looper.getMainLooper())
     private var retries = 0
+    private var standardOnly = false // after the phone's on-device recognizer has failed, the phone's usual speech service is used instead
+    private var usingOnDevice = false
 
     fun listen() {
         retries = 0
@@ -226,7 +228,9 @@ class Voice(
         }
         recognizer?.destroy()
         // The phone's own recognizer when it has one (the sound stays on the phone); otherwise its usual service.
-        val r = onDeviceRecognizer(activity) ?: SpeechRecognizer.createSpeechRecognizer(activity)
+        val device = if (standardOnly) null else onDeviceRecognizer(activity)
+        usingOnDevice = device != null
+        val r = device ?: SpeechRecognizer.createSpeechRecognizer(activity)
         recognizer = r
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -241,8 +245,12 @@ class Voice(
             override fun onError(error: Int) {
                 // "Busy" (8) and "client" (5) come when a recognizer was only just let go of (the wake word listener, for one): wait a
                 // moment and try again, instead of reporting it.
-                if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) && retries < 4) {
+                // 11 (the speech service was disconnected: it restarted or crashed), 12 and 13 (the language is not there), 14 and 15 (it cannot
+                // check): try again, and after a failed attempt with the on-device recognizer use the phone's usual speech service instead.
+                val serviceProblem = error == 11 || error == 12 || error == 13 || error == 14 || error == 15
+                if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT || serviceProblem) && retries < 4) {
                     retries++
+                    if (serviceProblem && usingOnDevice && (retries >= 2 || error != 11)) standardOnly = true
                     recognizer?.destroy()
                     recognizer = null
                     handler.postDelayed({ startRecognition() }, 700)
