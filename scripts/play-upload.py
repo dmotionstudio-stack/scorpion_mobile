@@ -25,7 +25,10 @@ def main():
         json.loads(os.environ["PLAY_JSON"]), scopes=["https://www.googleapis.com/auth/androidpublisher"]
     )
     # A long wait for each answer: the bundle is over a gigabyte, and the default of 60 seconds is too short for one piece of it.
-    http = google_auth_httplib2.AuthorizedHttp(credentials, http=httplib2.Http(timeout=900))
+    plain = httplib2.Http(timeout=900)
+    # Google answers an unfinished piece of a big upload with 308 "Resume Incomplete": that is not a redirect (Google's own client switches it off too).
+    plain.redirect_codes = plain.redirect_codes - {308}
+    http = google_auth_httplib2.AuthorizedHttp(credentials, http=plain)
     service = build("androidpublisher", "v3", http=http, cache_discovery=False)
     edits = service.edits()
 
