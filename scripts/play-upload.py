@@ -16,47 +16,59 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
-package, bundle, track, name = sys.argv[1:5]
+def main():
+    package, bundle, track, name = sys.argv[1:5]
 
-credentials = service_account.Credentials.from_service_account_info(
-    json.loads(os.environ["PLAY_JSON"]), scopes=["https://www.googleapis.com/auth/androidpublisher"]
-)
-service = build("androidpublisher", "v3", credentials=credentials, cache_discovery=False)
-edits = service.edits()
-
-
-def publish(status):
-    edit_id = edits.insert(packageName=package, body={}).execute()["id"]
-    request = edits.bundles().upload(
-        packageName=package,
-        editId=edit_id,
-        media_body=MediaFileUpload(bundle, mimetype="application/octet-stream", resumable=True, chunksize=64 * 1024 * 1024),
+    credentials = service_account.Credentials.from_service_account_info(
+        json.loads(os.environ["PLAY_JSON"]), scopes=["https://www.googleapis.com/auth/androidpublisher"]
     )
-    response = None
-    while response is None:
-        progress, response = request.next_chunk()
-        if progress:
-            print("uploaded %d%%" % int(progress.progress() * 100), flush=True)
-    code = response["versionCode"]
-    print("version code", code, flush=True)
-    edits.tracks().update(
-        packageName=package,
-        editId=edit_id,
-        track=track,
-        body={"track": track, "releases": [{"name": name, "versionCodes": [str(code)], "status": status}]},
-    ).execute()
-    edits.commit(packageName=package, editId=edit_id).execute()
-    return code
+    service = build("androidpublisher", "v3", credentials=credentials, cache_discovery=False)
+    edits = service.edits()
+
+
+    def publish(status):
+        edit_id = edits.insert(packageName=package, body={}).execute()["id"]
+        request = edits.bundles().upload(
+            packageName=package,
+            editId=edit_id,
+            media_body=MediaFileUpload(bundle, mimetype="application/octet-stream", resumable=True, chunksize=64 * 1024 * 1024),
+        )
+        response = None
+        while response is None:
+            progress, response = request.next_chunk()
+            if progress:
+                print("uploaded %d%%" % int(progress.progress() * 100), flush=True)
+        code = response["versionCode"]
+        print("version code", code, flush=True)
+        edits.tracks().update(
+            packageName=package,
+            editId=edit_id,
+            track=track,
+            body={"track": track, "releases": [{"name": name, "versionCodes": [str(code)], "status": status}]},
+        ).execute()
+        edits.commit(packageName=package, editId=edit_id).execute()
+        return code
+
+
+    try:
+        code = publish("completed")
+        print("::notice title=Google Play::version code %s is on the %s track" % (code, track))
+    except HttpError as error:
+        text = str(error)
+        if "draft" in text.lower():
+            code = publish("draft")
+            print("::notice title=Google Play::version code %s is on the %s track as a DRAFT (the app is still a draft in the Play Console): open the release there and start the rollout" % (code, track))
+        else:
+            print("::error title=Google Play upload failed::" + text.replace("\n", " ")[:600])
+            sys.exit(1)
+
 
 
 try:
-    code = publish("completed")
-    print("::notice title=Google Play::version code %s is on the %s track" % (code, track))
-except HttpError as error:
-    text = str(error)
-    if "draft" in text.lower():
-        code = publish("draft")
-        print("::notice title=Google Play::version code %s is on the %s track as a DRAFT (the app is still a draft in the Play Console): open the release there and start the rollout" % (code, track))
-    else:
-        print("::error title=Google Play upload failed::" + text.replace("\n", " ")[:600])
-        sys.exit(1)
+    main()
+except SystemExit:
+    raise
+except Exception as error:
+    # Whatever went wrong, say it on the run page (the message of an error never holds the key).
+    print("::error title=Google Play upload failed::" + type(error).__name__ + ": " + " ".join(str(error).split())[:700])
+    sys.exit(1)
