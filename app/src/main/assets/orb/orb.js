@@ -543,8 +543,8 @@ export function createOrb(container, { accent, quality = 'high' } = {}) {
     const s = now.spin * dt * 60;
     // Face tracking: the whole orb turns a little toward the person.
     const turn = Math.min(1, dt * 2.5);
-    orb.rotation.y += (gaze[0] * 0.45 - orb.rotation.y) * turn;
-    orb.rotation.x += (gaze[1] * 0.3 - orb.rotation.x) * turn;
+    orb.rotation.y += (gaze[0] * 1.0 - orb.rotation.y) * turn;
+    orb.rotation.x += (gaze[1] * 0.6 - orb.rotation.x) * turn;
 
     outer.rotation.y += 0.0015 * s;
     outer.rotation.x = Math.sin(t * 0.08) * 0.05;

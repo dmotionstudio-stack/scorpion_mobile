@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var wake: WakeWord
     private lateinit var face: FaceTrack
     private var faceCount = 0 // how many faces the camera sees
+    private var faceToldSeen = false // "I can see you" is said once each time face tracking is switched on
     private var faceSeenAt = 0L // when a face was last seen
     private var lastGreetAt = 0L
     private var lastSmileAt = 0L
@@ -428,6 +429,7 @@ class MainActivity : ComponentActivity() {
         if (want && !face.running) face.start() else if (!want && face.running) {
             face.stop()
             faceCount = 0
+            faceToldSeen = false
             orb.gaze(0f, 0f)
             syncWake()
         }
@@ -445,6 +447,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         val appeared = faceCount == 0
+        if (appeared && !faceToldSeen) {
+            faceToldSeen = true
+            toast("I can see you")
+        }
         val away = if (faceSeenAt == 0L) Long.MAX_VALUE else now - faceSeenAt
         faceCount = seen.count
         faceSeenAt = now
@@ -477,6 +483,7 @@ class MainActivity : ComponentActivity() {
         }
         prefs.edit().putBoolean("face", true).apply()
         applyFace()
+        toast("Face tracking is on: look at the front camera")
     }
 
     /** Says something short out loud now. */
@@ -1193,8 +1200,33 @@ class MainActivity : ComponentActivity() {
             section("Chat")
             row("Clear the conversation", null, null, onClick = { clearChat() })
             section("Help")
+            row("Voice and camera check", "Shows why the microphone or the camera may not be working", null, onClick = { openChecks() })
             row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
             row("About Scorpion", "Version " + versionName(), null, onClick = { openAbout() })
+        }
+    }
+
+    /** What has to be true for Always listening and Face tracking to work, one line each, so it can be seen what is missing. */
+    private fun openChecks() {
+        fun yn(b: Boolean) = if (b) "Yes" else "No"
+        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val cam = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val offline = onDeviceSpeechAvailable(this)
+        val wakeOn = prefs.getBoolean("wake", false)
+        val faceOn = prefs.getBoolean("face", false)
+        showSheet(this, palette, "Voice and camera check") {
+            section("Microphone")
+            row("Microphone allowed", if (mic) null else "Phone settings, Apps, Scorpion, Permissions, Microphone", yn(mic), keepOpen = true, onClick = {})
+            row("Offline speech recognition", if (offline) null else "Needed for Always listening: install the offline pack for your language (Google app, Settings, Voice, Offline speech recognition)", yn(offline), keepOpen = true, onClick = {})
+            row("Always listening switched on", "Menu, Voice", yn(wakeOn), keepOpen = true, onClick = {})
+            row("Listening right now", if (wakeOn && !wake.active) "It pauses while Scorpion thinks, speaks or listens for a question, and when a model is loading" else null, yn(wake.active), keepOpen = true, onClick = {})
+            section("Camera")
+            row("Camera allowed", if (cam) null else "Phone settings, Apps, Scorpion, Permissions, Camera", yn(cam), keepOpen = true, onClick = {})
+            row("Face tracking switched on", "Menu, Camera", yn(faceOn), keepOpen = true, onClick = {})
+            row("Camera running", if (faceOn && !face.running) "It runs only while the app is open and the camera is allowed" else null, yn(face.running), keepOpen = true, onClick = {})
+            row("A face is seen right now", if (face.running && !faceVisible()) "Face the front camera in good light, about an arm's length away" else null, if (faceVisible()) "Yes (" + faceCount + ")" else "No", keepOpen = true, onClick = {})
+            section("Again")
+            row("Check again", null, null, onClick = { openChecks() })
         }
     }
 
