@@ -120,9 +120,9 @@ jobs:
           name: scorpion-android-aab
           path: out/*
 
-      # Sends the signed bundle to the Google Play internal testing track by itself. Needs the secret PLAY_SERVICE_ACCOUNT_JSON (the JSON key of a
+      # Sends the signed bundle to the Google Play closed testing track (the default one, called alpha) by itself. Needs the secret PLAY_SERVICE_ACCOUNT_JSON (the JSON key of a
       # service account that has been given access to the app in the Play Console); without it the bundle is only kept as the download above.
-      - name: Upload to Google Play (internal testing)
+      - name: Upload to Google Play (closed testing)
         if: startsWith(github.ref, 'refs/tags/play-v')
         env:
           PLAY_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
@@ -136,4 +136,4 @@ jobs:
             exit 0
           fi
           pip install --quiet google-api-python-client google-auth
-          python3 scripts/play-upload.py tech.scorpionai.phone out/*.aab internal "${{ steps.ver.outputs.name }}"
+          python3 scripts/play-upload.py tech.scorpionai.phone out/*.aab alpha "${{ steps.ver.outputs.name }}"
