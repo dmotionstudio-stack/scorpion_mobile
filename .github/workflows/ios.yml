@@ -82,6 +82,15 @@ jobs:
             if [ -z "${!n}" ]; then echo "::error title=Missing secret::$n is empty: add APPLE_TEAM_ID, APPSTORE_ISSUER_ID, APPSTORE_KEY_ID and APPSTORE_KEY_P8 as repository secrets"; exit 1; fi
           done
 
+      # Apple takes uploads only from apps built with the iOS 26 SDK (Xcode 26 or later): pick the newest one the runner has.
+      - name: Xcode 26
+        run: |
+          x="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+          echo "Xcode found: $x"
+          if [ -z "$x" ]; then echo "::error::This runner has no Xcode 26: $(ls /Applications | grep -i xcode | tr '\n' ' ')"; exit 1; fi
+          sudo xcode-select -s "$x"
+          xcodebuild -version
+
       - name: Tools
         run: brew install xcodegen
 
