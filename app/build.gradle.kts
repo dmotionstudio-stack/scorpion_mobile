@@ -5,6 +5,9 @@ plugins {
 
 val appVersion = (project.findProperty("appVersion") as String?) ?: "0.1.0"
 val appCode = (project.findProperty("appCode") as String?)?.toIntOrNull() ?: 1
+// The Google Play build (an app bundle): the natural voice goes into an install-time asset pack (the app itself may be 200 MB at most), no
+// chat model is built in (the first start offers a download), and the uncensored models are not listed.
+val playBundle = project.hasProperty("playBundle")
 
 android {
     namespace = "tech.scorpionai.phone"
@@ -13,15 +16,35 @@ android {
     defaultConfig {
         applicationId = "tech.scorpionai.phone"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = appCode
         versionName = appVersion
         // The phones this is for (Snapdragon and the like) are all 64-bit ARM; the model engine ships one library per kind.
         ndk { abiFilters += listOf("arm64-v8a") }
+        buildConfigField("boolean", "STORE", playBundle.toString())
     }
 
+    buildFeatures { buildConfig = true }
+
+    // The key that signs the upload to Google Play (given by the build's environment, never kept in the repository).
+    val keystorePath = System.getenv("ANDROID_KEYSTORE_FILE")
+    if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+        signingConfigs {
+            create("upload") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+    if (playBundle) assetPacks += listOf(":voicepack")
+
     buildTypes {
-        release { isMinifyEnabled = false }
+        release {
+            isMinifyEnabled = false
+            signingConfigs.findByName("upload")?.let { signingConfig = it }
+        }
     }
 
     compileOptions {

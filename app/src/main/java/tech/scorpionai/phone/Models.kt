@@ -53,7 +53,7 @@ data class ModelInfo(
 private const val HF = "https://huggingface.co/"
 
 /** Models that run well on a phone with 8 GB of memory or more, from public pages on Hugging Face (every file and size here was checked there). */
-val CATALOG = listOf(
+private val ALL_MODELS = listOf(
     // ---- the one that comes with the app: quick and capable, so it works offline from the first start
     ModelInfo(
         "Qwen3 1.7B (built in)", "comes with the app: quick and capable, works with no internet",
@@ -136,6 +136,9 @@ val CATALOG = listOf(
         "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf", 1117320736L, "qwen2.5-1.5b-instruct-q4_k_m.gguf",
     ),
 )
+
+/** What the app lists: in the store builds without the uncensored models. */
+val CATALOG = ALL_MODELS.filter { !BuildConfig.STORE || !it.uncensored }
 
 fun sizeText(bytes: Long): String = if (bytes >= 1_000_000_000L) "%.1f GB".format(bytes / 1e9) else "%d MB".format(bytes / 1_000_000L)
 

@@ -1150,7 +1150,7 @@ class MainActivity : ComponentActivity() {
     private val modelCategories = listOf(
         "All", "Installed", "Light", "Medium", "Large", "Most accurate", "Fastest",
         "Uncensored", "Standard", "Qwen", "DeepSeek", "Gemma", "Llama",
-    )
+    ).filter { !BuildConfig.STORE || it != "Uncensored" }
 
     private fun openModels(start: String = "All") {
         val current = Brain.loadedPath?.let { File(it).name }
@@ -1208,9 +1208,11 @@ class MainActivity : ComponentActivity() {
                 for (m in all) {
                     if (!m.bundled && !m.uncensored && !m.large && m.file != rec.file && m.file != best?.file) modelRow(m, current, null)
                 }
-                section("Uncensored (refusals removed)")
-                for (m in all) {
-                    if (m.uncensored && !m.large) modelRow(m, current, null)
+                if (!BuildConfig.STORE) {
+                    section("Uncensored (refusals removed)")
+                    for (m in all) {
+                        if (m.uncensored && !m.large) modelRow(m, current, null)
+                    }
                 }
                 section("Large, 9 billion parameters (the best answers, slow on a phone)")
                 for (m in all) {

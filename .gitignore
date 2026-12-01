@@ -20,3 +20,6 @@ ios/Frameworks/
 ios/Resources/orb/
 ios/*.xcodeproj/
 ios/Info.plist
+
+# Google Play: the natural voice for the asset pack is fetched by the build
+voicepack/src/main/assets/

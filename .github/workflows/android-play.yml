@@ -1,0 +1,101 @@
+name: Scorpion for Google Play
+
+# Builds the app bundle (.aab) for Google Play. Push a tag play-v0.1.0, or run it by hand. Signed with the upload key when the four secrets
+# ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD are set; without them the bundle is not signed
+# (it shows that the build works, but Google Play will not take it).
+on:
+  push:
+    tags: ['play-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SDKM" ] || SDKM="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -1)"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-37" "build-tools;37.0.0" 2>&1 | tail -3 || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.8'
+
+      - name: The natural voice engine
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 4 --retry-delay 5 -o app/libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"
+
+      # The natural voice goes into the install-time asset pack (not into the app: the app itself may be 200 MB at most).
+      - name: Cache the natural voice
+        id: voice
+        uses: actions/cache@v4
+        with:
+          path: voicepack/src/main/assets
+          key: play-voice-kokoro-int8-multi-lang-v1_0
+
+      - name: Fetch the natural voice
+        if: steps.voice.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p voicepack/src/main/assets/neural/kokoro
+          curl -fL --retry 4 --retry-delay 5 -o /tmp/kokoro.tar.bz2 "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2"
+          tar -xjf /tmp/kokoro.tar.bz2 --strip-components=1 -C voicepack/src/main/assets/neural/kokoro --wildcards '*/model.int8.onnx' '*/voices.bin' '*/tokens.txt' '*/lexicon-us-en.txt' '*/lexicon-gb-en.txt'
+          ls -l voicepack/src/main/assets/neural/kokoro
+
+      - name: The upload key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+            echo "::notice title=Upload key::the bundle will be signed with the upload key"
+          else
+            echo "::warning title=Not signed::ANDROID_KEYSTORE_B64 is not set: the bundle is built unsigned (Google Play will not take it)"
+          fi
+
+      - name: Version
+        id: ver
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/play-v* ]]; then v="${GITHUB_REF_NAME#play-v}"; else v="0.1.0-dev.${GITHUB_RUN_NUMBER}"; fi
+          echo "name=$v" >> "$GITHUB_OUTPUT"
+          echo "code=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: Build the app bundle
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set +e
+          gradle --no-daemon --console=plain :app:bundleRelease -PplayBundle=true -PappVersion="${{ steps.ver.outputs.name }}" -PappCode="${{ steps.ver.outputs.code }}" 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E '^e: |error:|What went wrong|Could not|Execution failed|FAILURE|requires|Dependency' -A5 build.log | head -60 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
+            exit "$code"
+          fi
+
+      - name: Name the bundle
+        run: |
+          mkdir -p out
+          cp app/build/outputs/bundle/release/app-release.aab "out/Scorpion-Android-${{ steps.ver.outputs.name }}.aab"
+          ls -l out
+          echo "::notice title=Bundle::$(stat -c %s out/*.aab) bytes"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scorpion-android-aab
+          path: out/*
