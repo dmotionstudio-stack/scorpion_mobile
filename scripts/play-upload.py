@@ -11,6 +11,8 @@ import json
 import os
 import sys
 
+import google_auth_httplib2
+import httplib2
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -22,7 +24,9 @@ def main():
     credentials = service_account.Credentials.from_service_account_info(
         json.loads(os.environ["PLAY_JSON"]), scopes=["https://www.googleapis.com/auth/androidpublisher"]
     )
-    service = build("androidpublisher", "v3", credentials=credentials, cache_discovery=False)
+    # A long wait for each answer: the bundle is over a gigabyte, and the default of 60 seconds is too short for one piece of it.
+    http = google_auth_httplib2.AuthorizedHttp(credentials, http=httplib2.Http(timeout=900))
+    service = build("androidpublisher", "v3", http=http, cache_discovery=False)
     edits = service.edits()
 
 
@@ -31,11 +35,11 @@ def main():
         request = edits.bundles().upload(
             packageName=package,
             editId=edit_id,
-            media_body=MediaFileUpload(bundle, mimetype="application/octet-stream", resumable=True, chunksize=64 * 1024 * 1024),
+            media_body=MediaFileUpload(bundle, mimetype="application/octet-stream", resumable=True, chunksize=32 * 1024 * 1024),
         )
         response = None
         while response is None:
-            progress, response = request.next_chunk()
+            progress, response = request.next_chunk(num_retries=5)
             if progress:
                 print("uploaded %d%%" % int(progress.progress() * 100), flush=True)
         code = response["versionCode"]
