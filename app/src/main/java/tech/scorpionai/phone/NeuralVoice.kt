@@ -211,37 +211,60 @@ class NeuralVoice(private val context: Context) {
         return t
     }
 
-    private fun write(samples: FloatArray) {
-        val t = synchronized(this) { track } ?: return
-        try {
-            t.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-            written.addAndGet(samples.size.toLong())
-        } catch (_: Exception) { /* it was stopped while writing */ }
+    /** Writes sound without ever waiting inside the audio system (a wait there, with the track stopped from another thread, could crash): it gives up when [mine] is no longer the current speech. */
+    private fun write(samples: FloatArray, mine: Int) {
+        var offset = 0
+        while (offset < samples.size && mine == epoch) {
+            val t = synchronized(this) { track } ?: return
+            val n = try {
+                t.write(samples, offset, samples.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+            } catch (_: Exception) {
+                return
+            }
+            if (n < 0) return
+            if (n == 0) {
+                try {
+                    Thread.sleep(8)
+                } catch (_: InterruptedException) {
+                    return
+                }
+            } else {
+                offset += n
+                written.addAndGet(n.toLong())
+            }
+        }
     }
+
+    private var inFlight = 0 // pieces given to speak() whose sound is not all written yet (main thread)
 
     /** Says [text]; [done] runs (on the main thread) when it has been heard to the end. */
     fun speak(text: String, done: () -> Unit) {
         val mine = epoch
         val voiceId = speakerId
         val pace = speed
+        inFlight++
         worker.execute {
             val t = tts
-            if (t == null || mine != epoch) return@execute
+            if (t == null || mine != epoch) {
+                handler.post { inFlight-- }
+                return@execute
+            }
             try {
                 ensureTrack(t.sampleRate())
                 t.generateWithCallback(text, voiceId, pace) { samples ->
                     if (mine != epoch) {
                         0
                     } else {
-                        write(samples)
-                        1
+                        write(samples, mine)
+                        if (mine == epoch) 1 else 0
                     }
                 }
                 // A short breath after each piece.
-                if (mine == epoch) write(FloatArray(t.sampleRate() / 8))
+                if (mine == epoch) write(FloatArray(t.sampleRate() / 8), mine)
             } catch (_: Throwable) { /* this piece is skipped */ }
             val end = written.get()
             handler.post {
+                inFlight--
                 if (mine == epoch) {
                     waiting.addLast(end to done)
                     poll()
@@ -264,7 +287,8 @@ class NeuralVoice(private val context: Context) {
     }
 
     private fun releaseIfIdle() {
-        if (waiting.isEmpty()) closeTrack()
+        // The track is let go of on the worker thread, after any sound being written: never while it is being written to.
+        if (waiting.isEmpty() && inFlight == 0) worker.execute { closeTrack() }
     }
 
     @Synchronized
@@ -288,7 +312,7 @@ class NeuralVoice(private val context: Context) {
                 track?.flush()
             } catch (_: Exception) { /* nothing was playing */ }
         }
-        closeTrack()
+        worker.execute { closeTrack() }
     }
 
     /** Lets go of the model (the files stay). */
