@@ -53,7 +53,8 @@ class MainActivity : ComponentActivity() {
     private var resumed = false
     private val syncRunnable = Runnable { applyWake() }
     private var conversing = false // a hands-free conversation: it listens again by itself after each answer
-    private var silentTurns = 0 // turns in a row in which nothing was heard
+    private var quietSince = 0L // when it started listening after the last answer (0: not yet); the conversation ends after 15 seconds without a word
+    private lateinit var floaters: LinearLayout // the Menu and Type buttons that float over the orb screen while the controls are hidden
     private var wakeHold = false // true between the wake word and the start of listening for the question
     private lateinit var prefs: SharedPreferences
     private lateinit var palette: Palette
@@ -129,7 +130,7 @@ class MainActivity : ComponentActivity() {
             },
             onHeard = { s ->
                 input.setText("")
-                silentTurns = 0
+                quietSince = 0L
                 if (conversing && isStopPhrase(s)) {
                     endConversation("Conversation ended.")
                 } else {
@@ -150,8 +151,7 @@ class MainActivity : ComponentActivity() {
             onSilence = {
                 // In a conversation: nothing heard once is fine, twice ends it.
                 if (conversing) {
-                    silentTurns++
-                    if (silentTurns >= 2) endConversation("Conversation ended: I did not hear anything.") else resumeConversation()
+                    if (quietSince > 0 && System.currentTimeMillis() - quietSince >= 15000) endConversation("Conversation ended: nothing heard for 15 seconds.") else resumeConversation()
                 }
             },
         )
@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
             // Told a couple of times at most: the details are always under Menu, Orb diagnostics.
             if (orbProblems++ < 2) toast("The orb had a problem: " + msg.take(140))
         }
+        setOrbFull(prefs.getBoolean("orbfull", true)) // the orb (or the humanoid) fills the phone, unless that was switched off in the menu
         applyOrbColour()
         voice.setRate(prefs.getFloat("rate", 1f))
         voice.setPitch(prefs.getFloat("pitch", 1f))
@@ -300,6 +301,20 @@ class MainActivity : ComponentActivity() {
         micFab.visibility = View.GONE
         micFab.setOnClickListener { micClicked() }
         orbHolder.addView(micFab, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(32) })
+        floaters = LinearLayout(this)
+        floaters.orientation = LinearLayout.HORIZONTAL
+        floaters.visibility = View.GONE
+        for ((label, action) in listOf<Pair<String, () -> Unit>>("Type" to { showControls(); input.requestFocus() }, "Menu" to { openMenu() })) {
+            val b = TextView(this)
+            b.text = label
+            b.typeface = Fonts.mono
+            b.textSize = 12f
+            b.setTextColor(0xCCFFFFFF.toInt())
+            b.setPadding(dp(12), dp(8), dp(12), dp(8))
+            b.setOnClickListener { action() }
+            floaters.addView(b)
+        }
+        orbHolder.addView(floaters, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { topMargin = dp(28); marginEnd = dp(8) })
         root.addView(orbHolder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170)))
 
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
@@ -663,6 +678,7 @@ class MainActivity : ComponentActivity() {
     /** The orb screen: the orb (or humanoid) fills the phone with the answer under it; otherwise it is small above the chat. */
     private fun setOrbFull(on: Boolean) {
         orbFull = on
+        prefs.edit().putBoolean("orbfull", on).apply()
         scroll.visibility = if (on) View.GONE else View.VISIBLE
         caption.visibility = if (on) View.VISIBLE else View.GONE
         micFab.visibility = if (on) View.VISIBLE else View.GONE
@@ -672,7 +688,11 @@ class MainActivity : ComponentActivity() {
         immersive(on)
         if (on) {
             caption.text = history.lastOrNull { it.first == "assistant" }?.second ?: ""
-            showControls()
+            controlsShown = false
+            header.visibility = View.GONE
+            bar.visibility = View.GONE
+            header.alpha = 0f
+            bar.alpha = 0f
         } else {
             ticker.removeCallbacks(hideControlsRunnable)
             controlsShown = true
@@ -681,6 +701,11 @@ class MainActivity : ComponentActivity() {
             header.visibility = View.VISIBLE
             bar.visibility = View.VISIBLE
         }
+        updateFloaters()
+    }
+
+    private fun updateFloaters() {
+        floaters.visibility = if (orbFull && !controlsShown) View.VISIBLE else View.GONE
     }
 
     /** In the orb screen the menu bar and the text box float over the orb (it fills the whole phone); otherwise they are in the page as usual. */
@@ -711,6 +736,7 @@ class MainActivity : ComponentActivity() {
     /** The menu bar and the text box come back (a tap on the orb), and hide again after a few seconds. */
     private fun showControls() {
         controlsShown = true
+        updateFloaters()
         header.visibility = View.VISIBLE
         bar.visibility = View.VISIBLE
         header.animate().alpha(1f).setDuration(180).start()
@@ -731,20 +757,14 @@ class MainActivity : ComponentActivity() {
             return
         }
         controlsShown = false
+        updateFloaters()
         header.animate().alpha(0f).setDuration(260).withEndAction { if (!controlsShown) header.visibility = View.GONE }.start()
         bar.animate().alpha(0f).setDuration(260).withEndAction { if (!controlsShown) bar.visibility = View.GONE }.start()
     }
 
-    /** A tap on the orb: in the orb screen it shows or hides the controls; above the chat it starts listening. */
+    /** A tap on the orb talks to it, or stops it (listening, speaking, or still thinking). */
     private fun onOrbTap() {
-        if (!orbFull) {
-            micClicked()
-        } else if (controlsShown) {
-            ticker.removeCallbacks(hideControlsRunnable)
-            hideControls()
-        } else {
-            showControls()
-        }
+        if (generating) Brain.stop() else micClicked()
     }
 
     /** Full screen: the status bar and the navigation bar go away (a swipe from the edge brings them back for a moment). */
@@ -863,11 +883,11 @@ class MainActivity : ComponentActivity() {
 
     private fun startConversation() {
         conversing = true
-        silentTurns = 0
+        quietSince = System.currentTimeMillis()
         speakNext = true
         wake.stop()
         updateTalkButtons()
-        setStatus("Conversation: speak when the orb is green. Press End to stop.")
+        setStatus("Listening: tap the orb to stop. It stops by itself after 15 seconds of silence.")
         voice.listen()
     }
 
@@ -886,7 +906,10 @@ class MainActivity : ComponentActivity() {
     private fun resumeConversation() {
         if (!conversing) return
         ticker.postDelayed({
-            if (conversing && !generating && !speaking && !listening && !modelLoading) voice.listen()
+            if (conversing && !generating && !speaking && !listening && !modelLoading) {
+                if (quietSince == 0L) quietSince = System.currentTimeMillis()
+                voice.listen()
+            }
         }, 500)
     }
 
