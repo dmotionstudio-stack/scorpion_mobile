@@ -1,0 +1,44 @@
+name: Scorpion
+options:
+  bundleIdPrefix: tech.scorpionai
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  Scorpion:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources/orb
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/llama.xcframework
+        embed: true
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Scorpion
+        UILaunchScreen: {}
+        ITSAppUsesNonExemptEncryption: false
+        NSMicrophoneUsageDescription: Scorpion listens to you when you tap the orb to talk. The sound is turned into text on the phone.
+        NSSpeechRecognitionUsageDescription: Scorpion turns what you say into text, on the phone, so you can talk to it.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.scorpionai.phone

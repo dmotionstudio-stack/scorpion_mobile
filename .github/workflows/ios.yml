@@ -1,0 +1,62 @@
+name: Scorpion for iPhone and iPad
+
+# Builds the iOS app on a Mac runner. Without Apple signing secrets it only checks that the app compiles (no installable file). With them (see
+# ios/README.md) a pushed tag ios-v0.1.0 builds a signed app and uploads it to TestFlight.
+on:
+  push:
+    tags: ['ios-v*']
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/ios.yml', 'app/src/main/assets/orb/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+
+      # The orb and the humanoid are the same files as on Android (and desktop): copied in, not kept twice.
+      - name: The orb files
+        run: |
+          mkdir -p ios/Resources
+          rm -rf ios/Resources/orb
+          cp -R app/src/main/assets/orb ios/Resources/orb
+
+      # llama.cpp for iOS, built by the llama.cpp project.
+      - name: The model engine (llama.cpp)
+        run: |
+          mkdir -p ios/Frameworks
+          curl -fL --retry 4 -o /tmp/llama.zip "https://github.com/ggml-org/llama.cpp/releases/download/b12870/llama-b12870-xcframework.zip"
+          unzip -q /tmp/llama.zip -d /tmp/llama
+          found="$(find /tmp/llama -name llama.xcframework -maxdepth 4 | head -1)"
+          echo "xcframework: $found"
+          test -n "$found"
+          rm -rf ios/Frameworks/llama.xcframework
+          cp -R "$found" ios/Frameworks/llama.xcframework
+          ls ios/Frameworks/llama.xcframework
+
+      - name: Make the project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build (no signing)
+        working-directory: ios
+        run: |
+          set +e
+          xcodebuild -project Scorpion.xcodeproj -scheme Scorpion -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee ../build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 0 ]; then
+            grep -E 'error:|warning: unable|ld: ' ../build.log | sort -u | head -40 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
+            exit "$code"
+          fi

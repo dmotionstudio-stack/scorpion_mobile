@@ -14,3 +14,9 @@ app/src/main/assets/models/
 # The natural voice engine is fetched by the build, not kept in git
 app/libs/
 app/src/main/assets/neural/
+
+# iOS: the engine and the orb files are fetched/copied by the build, and the project is generated
+ios/Frameworks/
+ios/Resources/orb/
+ios/*.xcodeproj/
+ios/Info.plist
