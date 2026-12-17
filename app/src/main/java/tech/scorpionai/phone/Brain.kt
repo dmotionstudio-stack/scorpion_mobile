@@ -53,13 +53,14 @@ object Brain {
         try {
             LlamaBridge.generateStream(prompt, object : GenStream {
                 override fun onDelta(text: String) {
-                    emit(text)
+                    // A fault in what is done with a piece of text must not travel back into the model's native code (that closes the app).
+                    try { emit(text) } catch (_: Throwable) { /* this piece is not shown */ }
                 }
 
                 override fun onComplete() {
                     if (!finished) {
                         finished = true
-                        finish(null)
+                        try { finish(null) } catch (_: Throwable) { /* the screen is updated by the caller */ }
                     }
                 }
 
