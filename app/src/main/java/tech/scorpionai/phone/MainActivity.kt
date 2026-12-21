@@ -1254,7 +1254,7 @@ class MainActivity : ComponentActivity() {
     /** The categories on the Models sheet. */
     private val modelCategories = listOf(
         "All", "Installed", "Light", "Medium", "Large", "Most accurate", "Fastest",
-        "Uncensored", "Standard", "Qwen", "DeepSeek", "Gemma", "Llama",
+        "Uncensored", "Standard", "Qwen", "DeepSeek", "Gemma", "Llama", "Granite",
     ).filter { !BuildConfig.STORE || it != "Uncensored" }
 
     private fun openModels(start: String = "All") {
@@ -1299,7 +1299,7 @@ class MainActivity : ComponentActivity() {
             "Fastest" -> show("Fastest first", "Smaller models answer faster: these are sorted by size, smallest first.", all.sortedBy { it.bytes })
             "Uncensored" -> show("Uncensored: refusals removed", "These answer almost anything, and can be wrong or unsafe. You are responsible for how you use them.", all.filter { it.uncensored }.sortedBy { it.bytes })
             "Standard" -> show("Standard", "Models as their makers released them, with their usual safety behaviour.", all.filter { !it.uncensored }.sortedBy { it.bytes })
-            "Qwen", "DeepSeek", "Gemma", "Llama" -> show(category, "Models of the " + category + " kind, smallest first.", all.filter { it.family == category }.sortedBy { it.bytes })
+            "Qwen", "DeepSeek", "Gemma", "Llama", "Granite" -> show(category, "Models of the " + category + " kind, smallest first.", all.filter { it.family == category }.sortedBy { it.bytes })
             else -> {
                 val rec = recommended(phone)
                 val best = bestFit(phone)
