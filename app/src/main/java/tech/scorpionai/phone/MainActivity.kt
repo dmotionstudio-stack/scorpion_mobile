@@ -330,7 +330,18 @@ class MainActivity : ComponentActivity() {
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         progress.max = 1000
         progress.visibility = View.GONE
-        root.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(6)))
+        // A rounded bar in the theme's colours (the accent on a dim track): easy to see, not the thin grey default.
+        fun pill(color: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(5).toFloat() }
+        progress.progressDrawable = LayerDrawable(
+            arrayOf(
+                pill(palette.line),
+                android.graphics.drawable.ClipDrawable(pill(palette.accent), Gravity.START, android.graphics.drawable.ClipDrawable.HORIZONTAL),
+            ),
+        ).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+        root.addView(progress, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(10)).apply { setMargins(dp(12), dp(4), dp(12), dp(4)) })
 
         scroll = ScrollView(this)
         list = LinearLayout(this)
@@ -1027,19 +1038,19 @@ class MainActivity : ComponentActivity() {
             .setTitle("Unlock every model")
             .setMessage(unlockText())
             .setPositiveButton(if (unlock.price.isEmpty()) "Unlock" else "Unlock for " + unlock.price, null)
-            .setNeutralButton("Restore my purchase", null)
             .setNegativeButton("Not now", null)
             .create()
         unlockDialog?.setOnShowListener {
-            // These two keep the dialog open (the answer from Google Play comes a moment later).
+            // This keeps the dialog open (the answer from Google Play comes a moment later).
             unlockDialog?.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener { unlock.buy() }
-            unlockDialog?.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener { unlock.restore() }
         }
         unlockDialog?.show()
+        // An earlier purchase on this Google account is found by itself: no separate Restore button to press.
+        unlock.restore()
     }
 
     private fun unlockText(): String =
-        "Scorpion comes with a free model that runs on your phone. One purchase, once, lets you download all the others: bigger and smarter ones. They all run on the phone, so what you say stays there." +
+        "One purchase, once, unlocks every other model: bigger and smarter, all running on your phone. If you bought it before, it is found by itself." +
             (if (unlock.message.isNotEmpty()) "\n\n" + unlock.message else "")
 
     /** Called when Google Play answers: the price, the purchase made, or a problem. */
@@ -1049,7 +1060,7 @@ class MainActivity : ComponentActivity() {
             if (unlock.unlocked) {
                 d.dismiss()
                 toast("Unlocked. Thank you!")
-                unlockFor?.let { confirmDownload(it) }
+                unlockFor?.let { startDownload(it) }
                 unlockFor = null
             } else {
                 d.setMessage(unlockText())
@@ -1098,8 +1109,8 @@ class MainActivity : ComponentActivity() {
                 { done, total ->
                     runOnUiThread {
                         progress.progress = (done * 1000 / total).toInt()
-                        setStatus("Downloading ${m.name}: ${sizeText(done)} of ${sizeText(total)}")
-                        intro?.setStatus("Downloading " + m.name + ": " + sizeText(done) + " of " + sizeText(total))
+                        setStatus("Downloading ${m.name}: ${(done * 100 / total)}%, ${sizeText(done)} of ${sizeText(total)}")
+                        intro?.setStatus("Downloading " + m.name + ": " + (done * 100 / total) + "%, " + sizeText(done) + " of " + sizeText(total))
                         intro?.setProgress(done.toFloat() / total)
                     }
                 },
@@ -1546,7 +1557,7 @@ class MainActivity : ComponentActivity() {
                 onProgress = { done, total ->
                     runOnUiThread {
                         progress.progress = if (total > 0) (done * 1000 / total).toInt().coerceIn(0, 1000) else 0
-                        setStatus("Downloading the natural voice: " + sizeText(done) + " of " + sizeText(total))
+                        setStatus("Downloading the natural voice: " + (if (total > 0) (done * 100 / total).toString() + "%, " else "") + sizeText(done) + " of " + sizeText(total))
                     }
                 },
                 cancelled = { false },
