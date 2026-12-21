@@ -1214,7 +1214,7 @@ class MainActivity : ComponentActivity() {
             section("Help")
             row("Voice and camera check", "Shows why the microphone or the camera may not be working", null, onClick = { openChecks() })
             row("Last crash", "Why the app closed the last times (send this if it closes by itself)", null, onClick = {
-                AlertDialog.Builder(this).setTitle("Last crash").setMessage(CrashLog.report(this)).setPositiveButton("OK", null).show()
+                AlertDialog.Builder(this@MainActivity).setTitle("Last crash").setMessage(CrashLog.report(this@MainActivity)).setPositiveButton("OK", null).show()
             })
             row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
             row("About Scorpion", "Version " + versionName(), null, onClick = { openAbout() })
