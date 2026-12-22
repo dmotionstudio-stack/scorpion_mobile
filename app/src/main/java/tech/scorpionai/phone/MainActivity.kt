@@ -229,7 +229,6 @@ class MainActivity : ComponentActivity() {
         resumed = true
         unlock.restore()
         orb.resume()
-        syncBackground()
         syncWake()
         applyFace()
     }
@@ -522,7 +521,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyWake() {
-        val want = prefs.getBoolean("wake", false) && (resumed || prefs.getBoolean("background", false)) && !generating && !speaking && !listening && !modelLoading && !wakeHold && !conversing && (!prefs.getBoolean("facegate", false) || faceVisible())
+        val want = prefs.getBoolean("wake", false) && resumed && !generating && !speaking && !listening && !modelLoading && !wakeHold && !conversing && (!prefs.getBoolean("facegate", false) || faceVisible())
         if (want && !wake.active) {
             wake.start()
             if (wake.active) setStatus("Listening: say \"Hey Scorpion\" or \"Scorpion\"")
@@ -592,32 +591,6 @@ class MainActivity : ComponentActivity() {
         keepScreenOn(true)
         syncWake()
         return true
-    }
-
-    /** Starts or stops the background service to match the setting (it can only be started while the app is on the screen). */
-    private fun syncBackground() {
-        val on = prefs.getBoolean("background", false) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (on) KeepAlive.start(this) else KeepAlive.stop(this)
-    }
-
-    /** Keep running in the background: needs the microphone (the service is a microphone one) and, on Android 13 and later, the right to show its notification. */
-    private fun setBackground(on: Boolean) {
-        if (!on) {
-            prefs.edit().putBoolean("background", false).apply()
-            syncBackground()
-            syncWake()
-            return
-        }
-        val need = ArrayList<String>()
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (need.isNotEmpty()) {
-            requestPermissions(need.toTypedArray(), REQ_BACKGROUND)
-            return
-        }
-        prefs.edit().putBoolean("background", true).apply()
-        syncBackground()
-        syncWake()
     }
 
     /** The spoken hello when the app opens. */
@@ -981,10 +954,7 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val allowed = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        if (requestCode == REQ_BACKGROUND) {
-            // The notification may be refused (the service still runs, just without a visible notice); the microphone is what it needs.
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) setBackground(true) else toast("Running in the background needs the microphone.")
-        } else if (requestCode == REQ_CAMERA) {
+        if (requestCode == REQ_CAMERA) {
             if (allowed) setFace(true) else toast("Without the camera there is no face tracking.")
         } else if (requestCode == REQ_WAKE) {
             if (allowed) {
@@ -1215,12 +1185,6 @@ class MainActivity : ComponentActivity() {
                         setWake(false)
                     }
                 },
-            )
-            toggle(
-                "Keep running in the background",
-                "Scorpion stays alive when you leave the app (a notification shows): answers and downloads carry on, and Always listening keeps hearing you. Uses more battery",
-                prefs.getBoolean("background", false),
-                onChange = { on -> setBackground(on) },
             )
             toggle("Read answers aloud", "After you speak to it", prefs.getBoolean("voice", true), onChange = { on -> prefs.edit().putBoolean("voice", on).apply() })
             toggle("Spoken hello", "Scorpion introduces itself when the app opens", prefs.getBoolean("intro", true), onChange = { on -> prefs.edit().putBoolean("intro", on).apply() })
@@ -1860,6 +1824,5 @@ class MainActivity : ComponentActivity() {
         private const val REQ_PICK = 2
         private const val REQ_WAKE = 3
         private const val REQ_CAMERA = 4
-        private const val REQ_BACKGROUND = 5
     }
 }

@@ -7,10 +7,6 @@
     <!-- Only for face tracking, which is off until you turn it on in the menu; the pictures are analysed on the phone and not kept. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <!-- Only for Keep running in the background (off until you turn it on in the menu): a notification shows while it runs. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
         <intent><action android:name="android.speech.RecognitionService" /></intent>
@@ -36,10 +32,5 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
-        <service
-            android:name=".KeepAlive"
-            android:exported="false"
-            android:foregroundServiceType="microphone" />
     </application>
 </manifest>
