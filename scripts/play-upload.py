@@ -63,8 +63,8 @@ def main():
             try:
                 return publish(status)
             except HttpError as error:
-                if "outside of this edit" in str(error).lower() and attempt < 3:
-                    print("A change was made in the Play Console during the upload: trying again with a new edit (%d of 3)" % (attempt + 1), flush=True)
+                if any(w in str(error).lower() for w in ("outside of this edit", "has expired")) and attempt < 3:
+                    print("The edit was changed or expired during the upload: trying again with a new edit (%d of 3)" % (attempt + 1), flush=True)
                     continue
                 raise
 
