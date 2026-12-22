@@ -31,7 +31,6 @@ data class ModelInfo(
             name.contains("DeepSeek", ignoreCase = true) -> "DeepSeek"
             name.contains("Gemma", ignoreCase = true) -> "Gemma"
             name.contains("Llama", ignoreCase = true) -> "Llama"
-            name.contains("Granite", ignoreCase = true) -> "Granite"
             else -> "Qwen"
         }
 
@@ -90,12 +89,6 @@ private val ALL_MODELS = listOf(
         "Llama 3.2 3B uncensored", "Meta's Llama 3.2 fine-tuned to not refuse",
         HF + "bartowski/Llama-3.2-3B-Instruct-uncensored-GGUF/resolve/main/Llama-3.2-3B-Instruct-uncensored-Q4_K_M.gguf", 2241003904L,
         "Llama-3.2-3B-Instruct-uncensored-Q4_K_M.gguf", true,
-    ),
-    // ---- a model made for one language
-    ModelInfo(
-        "Kakugo 3B Haitian Creole (Granite)", "made for Haitian Creole (Kreyòl ayisyen): answers in it far better than the other models",
-        HF + "Deemug/kakugo-3B-hat-GGUF/resolve/main/kakugo-3B-hat-Q4_K_M.gguf", 2099508864L,
-        "kakugo-3B-hat-Q4_K_M.gguf",
     ),
     // ---- 4 billion parameters, Qwen3.5 and DeepSeek V4 based
     ModelInfo(
