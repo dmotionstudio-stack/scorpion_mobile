@@ -249,6 +249,10 @@ class NeuralVoice(private val context: Context) {
                 handler.post { inFlight-- }
                 return@execute
             }
+            // A note kept on the phone while the voice engine works: if the app closes inside the engine (a crash no code can catch), the note is
+            // still there at the next start and the natural voice is switched off by itself (see MainActivity), so it cannot close the app again.
+            val flag = context.getSharedPreferences("scorpion", Context.MODE_PRIVATE)
+            flag.edit().putBoolean("neural_busy", true).commit()
             try {
                 ensureTrack(t.sampleRate())
                 t.generateWithCallback(text, voiceId, pace) { samples ->
@@ -262,6 +266,7 @@ class NeuralVoice(private val context: Context) {
                 // A short breath after each piece.
                 if (mine == epoch) write(FloatArray(t.sampleRate() / 8), mine)
             } catch (_: Throwable) { /* this piece is skipped */ }
+            flag.edit().putBoolean("neural_busy", false).apply()
             val end = written.get()
             handler.post {
                 inFlight--

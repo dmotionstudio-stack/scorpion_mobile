@@ -71,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var header: LinearLayout
     private lateinit var bar: LinearLayout
     private lateinit var orbHolder: FrameLayout
+    private lateinit var activity: ActivityBars
     private lateinit var micFab: Button
     private var controlsShown = true // in the orb screen: whether the menu and the text box are showing
     private val hideControlsRunnable = Runnable { hideControls() }
@@ -171,6 +172,11 @@ class MainActivity : ComponentActivity() {
         voice.useVoice(prefs.getString("tts_voice", null))
         unlock = Unlock(this, prefs) { refreshUnlockDialog() }
         unlock.start()
+        // The app closed while the natural voice engine was working last time: it is switched off, and the phone's own voice is used instead.
+        if (prefs.getBoolean("neural_busy", false)) {
+            prefs.edit().putBoolean("neural", false).putBoolean("neural_busy", false).apply()
+            toast("The app closed while the natural voice was speaking, so the phone's own voice is used now. You can try the natural voice again in the menu.")
+        }
         neural = NeuralVoice(this)
         neural.speakerId = prefs.getInt("neural_speaker", 3)
         neural.speed = prefs.getFloat("rate", 1f)
@@ -292,6 +298,10 @@ class MainActivity : ComponentActivity() {
         orb = OrbWeb(this) { onOrbTap() }
         orbHolder = FrameLayout(this)
         orbHolder.addView(orb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        // Bars while it listens or speaks, dots while it thinks and writes: so it is clear at a glance what it is doing.
+        activity = ActivityBars(this)
+        activity.color = palette.accent
+        orbHolder.addView(activity, FrameLayout.LayoutParams(dp(120), dp(36), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(20) })
         caption = TextView(this)
         caption.typeface = Fonts.display
         val tablet = resources.configuration.smallestScreenWidthDp >= 600
@@ -428,6 +438,7 @@ class MainActivity : ComponentActivity() {
             generating || modelLoading -> OrbState.THINKING
             else -> OrbState.IDLE
         }
+        activity.state = orb.state
         syncWake()
     }
 
