@@ -32,5 +32,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- The natural voice engine, in a process of its own: if its native code fails, only the voice goes, not the app. -->
+        <service
+            android:name=".KokoroService"
+            android:exported="false"
+            android:process=":voice" />
     </application>
 </manifest>

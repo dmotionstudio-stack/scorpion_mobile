@@ -172,12 +172,14 @@ class MainActivity : ComponentActivity() {
         voice.useVoice(prefs.getString("tts_voice", null))
         unlock = Unlock(this, prefs) { refreshUnlockDialog() }
         unlock.start()
-        // The app closed while the natural voice engine was working last time: it is switched off, and the phone's own voice is used instead.
-        if (prefs.getBoolean("neural_busy", false)) {
-            prefs.edit().putBoolean("neural", false).putBoolean("neural_busy", false).apply()
-            toast("The app closed while the natural voice was speaking, so the phone's own voice is used now. You can try the natural voice again in the menu.")
-        }
         neural = NeuralVoice(this)
+        // The natural voice runs in a process of its own: when that one fails, only the voice is lost, and the phone's own voice takes over.
+        neural.onCrash = {
+            if (prefs.getBoolean("neural", true)) {
+                prefs.edit().putBoolean("neural", false).apply()
+                toast("The natural voice stopped working, so the phone's own voice is used now. You can try the natural voice again in the menu.")
+            }
+        }
         neural.speakerId = prefs.getInt("neural_speaker", 3)
         neural.speed = prefs.getFloat("rate", 1f)
         voice.neural = neural

@@ -1,15 +1,15 @@
 package tech.scorpionai.phone
 
+import android.content.ComponentName
 import android.content.Context
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioTrack
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
 import android.os.Handler
+import android.os.IBinder
 import android.os.Looper
-import com.k2fsa.sherpa.onnx.OfflineTts
-import com.k2fsa.sherpa.onnx.OfflineTtsConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
-import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import android.os.Message
+import android.os.Messenger
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.File
@@ -17,8 +17,6 @@ import java.io.FilterInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
 
 /** One of the voices of the natural voice model: [id] is its number in the model. Only the accent and the sex are known from its name. */
 data class NeuralSpeaker(val id: Int, val name: String, val note: String)
@@ -63,16 +61,6 @@ private class CountingStream(source: InputStream) : FilterInputStream(source) {
  */
 class NeuralVoice(private val context: Context) {
     private val dir get() = File(context.filesDir, "neural/kokoro")
-    private val handler = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
-    private var tts: OfflineTts? = null
-    private var track: AudioTrack? = null
-    private val written = AtomicLong(0)
-    private val waiting = ArrayDeque<Pair<Long, () -> Unit>>() // the frame at which a piece ends, and what to do then (on the main thread)
-
-    @Volatile
-    private var epoch = 0
-
     @Volatile
     var ready = false
         private set
@@ -156,184 +144,125 @@ class NeuralVoice(private val context: Context) {
         }
     }
 
-    /** Gets the model ready (a few seconds, off the main thread); [done] gets whether it worked, on the main thread. */
+    // ---- the voice engine runs in a process of its own (KokoroService, ":voice"): what it does here is only send it messages
+
+    private val pending = HashMap<Int, () -> Unit>() // pieces being said: what to do when each has been heard to the end
+    private var nextId = 1
+    private var loadDone: ((Boolean) -> Unit)? = null
+    private var service: Messenger? = null
+    private var binding = false
+    private val queued = ArrayList<Message>()
+
+    /** Called (on the main thread) when the voice process ended by itself, which is a crash in the engine: the app goes on without it. */
+    var onCrash: (() -> Unit)? = null
+
+    private val inbox = Messenger(object : Handler(Looper.getMainLooper()) {
+        override fun handleMessage(m: Message) {
+            when (m.what) {
+                VoiceMsg.LOADED -> {
+                    ready = m.arg1 == 1
+                    val d = loadDone
+                    loadDone = null
+                    d?.invoke(ready)
+                }
+                VoiceMsg.DONE -> pending.remove(m.arg1)?.invoke()
+            }
+        }
+    })
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            service = Messenger(binder)
+            binding = false
+            for (m in queued) send(m)
+            queued.clear()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            // The voice process died. Whatever was being said is counted as said (so the conversation goes on), and the engine is not started again by itself.
+            service = null
+            binding = false
+            ready = false
+            queued.clear()
+            try {
+                context.unbindService(this)
+            } catch (_: Exception) { /* not bound */ }
+            val callbacks = pending.values.toList()
+            pending.clear()
+            val d = loadDone
+            loadDone = null
+            callbacks.forEach { it() }
+            d?.invoke(false)
+            onCrash?.invoke()
+        }
+    }
+
+    private fun send(m: Message) {
+        try {
+            service?.send(m)
+        } catch (_: Exception) { /* the process just ended: onServiceDisconnected follows */ }
+    }
+
+    private fun post(m: Message) {
+        m.replyTo = inbox
+        if (service != null) {
+            send(m)
+        } else {
+            queued.add(m)
+            if (!binding) binding = context.bindService(Intent(context, KokoroService::class.java), connection, Context.BIND_AUTO_CREATE)
+        }
+    }
+
+    /** Gets the model ready (a few seconds, in the voice process); [done] gets whether it worked, on the main thread. */
     fun load(done: (Boolean) -> Unit) {
         if (ready) {
             done(true)
             return
         }
-        Thread {
-            val ok = try {
-                if (tts == null) {
-                    val d = dir.absolutePath
-                    val kokoro = OfflineTtsKokoroModelConfig(
-                        model = "$d/model.int8.onnx",
-                        voices = "$d/voices.bin",
-                        tokens = "$d/tokens.txt",
-                        lexicon = "$d/lexicon-us-en.txt,$d/lexicon-gb-en.txt",
-                        lang = "eng",
-                    )
-                    tts = OfflineTts(null, OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 3, debug = false, provider = "cpu")))
-                }
-                true
-            } catch (_: Throwable) {
-                tts = null
-                false
-            }
-            ready = ok
-            handler.post { done(ok) }
-        }.start()
+        loadDone = done
+        post(Message.obtain(null, VoiceMsg.LOAD).apply { data = Bundle().apply { putString("dir", dir.absolutePath) } })
     }
-
-    @Synchronized
-    private fun ensureTrack(rate: Int): AudioTrack {
-        track?.let { return it }
-        val format = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-            .setSampleRate(rate)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-        val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        // Room for several seconds of sound: the next piece can be made while this one plays.
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(attributes)
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minimum, rate * 4 * 6))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        t.play()
-        written.set(0)
-        track = t
-        return t
-    }
-
-    /** Writes sound without ever waiting inside the audio system (a wait there, with the track stopped from another thread, could crash): it gives up when [mine] is no longer the current speech. */
-    private fun write(samples: FloatArray, mine: Int) {
-        var offset = 0
-        while (offset < samples.size && mine == epoch) {
-            val t = synchronized(this) { track } ?: return
-            val n = try {
-                t.write(samples, offset, samples.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-            } catch (_: Exception) {
-                return
-            }
-            if (n < 0) return
-            if (n == 0) {
-                try {
-                    Thread.sleep(8)
-                } catch (_: InterruptedException) {
-                    return
-                }
-            } else {
-                offset += n
-                written.addAndGet(n.toLong())
-            }
-        }
-    }
-
-    private var inFlight = 0 // pieces given to speak() whose sound is not all written yet (main thread)
 
     /** Says [text]; [done] runs (on the main thread) when it has been heard to the end. */
     fun speak(text: String, done: () -> Unit) {
-        val mine = epoch
-        val voiceId = speakerId
-        val pace = speed
-        inFlight++
-        worker.execute {
-            val t = tts
-            if (t == null || mine != epoch) {
-                handler.post { inFlight-- }
-                return@execute
+        val id = nextId++
+        pending[id] = done
+        post(Message.obtain(null, VoiceMsg.SPEAK, id, 0).apply {
+            data = Bundle().apply {
+                putString("text", text)
+                putInt("speaker", speakerId)
+                putFloat("speed", speed)
             }
-            // A note kept on the phone while the voice engine works: if the app closes inside the engine (a crash no code can catch), the note is
-            // still there at the next start and the natural voice is switched off by itself (see MainActivity), so it cannot close the app again.
-            val flag = context.getSharedPreferences("scorpion", Context.MODE_PRIVATE)
-            flag.edit().putBoolean("neural_busy", true).commit()
-            try {
-                ensureTrack(t.sampleRate())
-                t.generateWithCallback(text, voiceId, pace) { samples ->
-                    if (mine != epoch) {
-                        0
-                    } else {
-                        write(samples, mine)
-                        if (mine == epoch) 1 else 0
-                    }
-                }
-                // A short breath after each piece.
-                if (mine == epoch) write(FloatArray(t.sampleRate() / 8), mine)
-            } catch (_: Throwable) { /* this piece is skipped */ }
-            flag.edit().putBoolean("neural_busy", false).apply()
-            val end = written.get()
-            handler.post {
-                inFlight--
-                if (mine == epoch) {
-                    waiting.addLast(end to done)
-                    poll()
-                }
-            }
-        }
-    }
-
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            val head = (synchronized(this@NeuralVoice) { track })?.playbackHeadPosition?.toLong() ?: Long.MAX_VALUE
-            while (waiting.isNotEmpty() && head >= waiting.first().first) waiting.removeFirst().second()
-            if (waiting.isNotEmpty()) handler.postDelayed(this, 40) else handler.postDelayed({ releaseIfIdle() }, 4000)
-        }
-    }
-
-    private fun poll() {
-        handler.removeCallbacks(pollRunnable)
-        handler.post(pollRunnable)
-    }
-
-    private fun releaseIfIdle() {
-        // The track is let go of on the worker thread, after any sound being written: never while it is being written to.
-        if (waiting.isEmpty() && inFlight == 0) worker.execute { closeTrack() }
-    }
-
-    @Synchronized
-    private fun closeTrack() {
-        try {
-            track?.stop()
-            track?.release()
-        } catch (_: Exception) { /* already closed */ }
-        track = null
-        written.set(0)
+        })
     }
 
     /** Stops speaking at once and forgets what was waiting to be said. */
     fun stop() {
-        epoch++
-        waiting.clear()
-        handler.removeCallbacks(pollRunnable)
-        synchronized(this) {
-            try {
-                track?.pause()
-                track?.flush()
-            } catch (_: Exception) { /* nothing was playing */ }
-        }
-        worker.execute { closeTrack() }
+        pending.clear()
+        queued.removeAll { it.what == VoiceMsg.SPEAK }
+        if (service != null) post(Message.obtain(null, VoiceMsg.STOP))
     }
 
-    /** Lets go of the model (the files stay). */
+    /** Lets go of the model and ends the voice process (the files stay). */
     fun release() {
-        stop()
+        pending.clear()
+        queued.clear()
+        loadDone = null
         ready = false
-        worker.execute {
-            tts?.free()
-            tts = null
+        if (service != null) {
+            send(Message.obtain(null, VoiceMsg.RELEASE))
+            try {
+                context.unbindService(connection)
+            } catch (_: Exception) { /* not bound */ }
+            service = null
+            binding = false
         }
     }
 
     /** Deletes the downloaded model. */
     fun remove() {
         release()
-        worker.execute { dir.deleteRecursively() }
+        Thread { dir.deleteRecursively() }.start()
     }
 
     companion object {
