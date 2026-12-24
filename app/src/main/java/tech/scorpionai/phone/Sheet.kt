@@ -11,6 +11,8 @@ import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -18,9 +20,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 
 /** A flat switch: a rectangular track with a square thumb, in the colours of the theme (the stock switch looks like every other app's). */
@@ -34,6 +39,7 @@ class FlatSwitch(context: Context, private val p: Palette, checked: Boolean) : V
 
     init {
         isClickable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO // the whole row is the switch for a screen reader
         setOnClickListener { toggle() }
     }
 
@@ -135,6 +141,8 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         t.typeface = Fonts.displayItalic
         t.textSize = 24f
         t.setTextColor(p.text)
+        n.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        if (Build.VERSION.SDK_INT >= 28) t.isAccessibilityHeading = true
         line.addView(n)
         line.addView(t)
         target.addView(line)
@@ -186,7 +194,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
     }
 
     /** A tappable row: a title with a smaller line under it, a value in monospace and an arrow on the right. The page closes first unless [keepOpen]. */
-    fun row(title: String, subtitle: String? = null, value: String? = null, keepOpen: Boolean = false, swatch: Int? = null, onClick: () -> Unit) {
+    fun row(title: String, subtitle: String? = null, value: String? = null, keepOpen: Boolean = false, swatch: Int? = null, onHold: (() -> Unit)? = null, onClick: () -> Unit) {
         val row = LinearLayout(activity)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
@@ -216,6 +224,7 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
             arrow.textSize = 14f
             arrow.setTextColor(p.sub)
             arrow.setPadding(dp(8), 0, 0, 0)
+            arrow.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             row.addView(arrow)
         }
         row.isClickable = true
@@ -223,6 +232,10 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         row.setOnClickListener {
             if (!keepOpen) dialog.dismiss()
             onClick()
+        }
+        if (onHold != null) row.setOnLongClickListener {
+            onHold()
+            true
         }
         target.addView(row)
         hairline(dp(24))
@@ -240,6 +253,15 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         row.addView(sw, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(14) })
         pressFeedback(row)
         row.setOnClickListener { sw.toggle() }
+        row.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Switch::class.java.name
+                info.isCheckable = true
+                @Suppress("DEPRECATION")
+                info.isChecked = sw.isOn
+            }
+        }
         target.addView(row)
         hairline(dp(24))
     }
@@ -282,6 +304,28 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
         target.addView(scroller)
     }
 
+    /** A line to type in; [onText] gets what is in it after every change. */
+    fun field(hint: String, onText: (String) -> Unit) {
+        val e = EditText(activity)
+        e.hint = hint
+        e.typeface = Fonts.body
+        e.textSize = 16f
+        e.setSingleLine()
+        e.setTextColor(p.text)
+        e.setHintTextColor(p.sub)
+        e.setPadding(dp(14), dp(12), dp(14), dp(12))
+        val box = GradientDrawable()
+        box.cornerRadius = dp(3).toFloat()
+        box.setStroke(dp(1), rule)
+        e.background = box
+        e.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) = onText(s.toString())
+        })
+        target.addView(e, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(24), dp(16), dp(24), dp(4)) })
+    }
+
     fun divider() {
         hairline(dp(24))
     }
@@ -289,8 +333,11 @@ class SheetBuilder(private val activity: Activity, private val p: Palette, priva
     fun close() = dialog.dismiss()
 }
 
-/** Shows a page of the menu: it fills the screen, with the title in serif and a Close at the top right. */
-fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuilder.() -> Unit): Dialog {
+/**
+ * Shows a page of the menu: it fills the screen, with the title in serif and a Close at the top right. The phone's Back goes to the page it was
+ * opened from ([back]); [scroll] remembers how far down the page was.
+ */
+fun showSheet(activity: Activity, p: Palette, title: String, back: (() -> Unit)? = null, scroll: SheetScroll? = null, content: SheetBuilder.() -> Unit): Dialog {
     val dialog = Dialog(activity, android.R.style.Theme_Material_NoActionBar)
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     val density = activity.resources.displayMetrics.density
@@ -308,7 +355,7 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
     // Room for the status bar and the navigation bar (the page is drawn edge to edge).
     page.setOnApplyWindowInsetsListener { v, insets ->
         if (Build.VERSION.SDK_INT >= 30) {
-            val bars = insets.getInsets(WindowInsets.Type.systemBars())
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
         } else {
             @Suppress("DEPRECATION")
@@ -344,6 +391,11 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
     val scroller = ScrollView(activity)
     scroller.addView(builder.column)
     scroller.setPadding(0, 0, 0, dp(40))
+    if (scroll != null) {
+        scroller.post { scroller.scrollTo(0, scroll.y) }
+        dialog.setOnDismissListener { scroll.y = scroller.scrollY }
+    }
+    if (back != null) dialog.setOnCancelListener { back() }
     scroller.clipToPadding = false
     scroller.isVerticalScrollBarEnabled = false
     page.addView(scroller, LinearLayout.LayoutParams(pageWidth, 0, 1f).apply { gravity = Gravity.CENTER_HORIZONTAL })
@@ -359,3 +411,6 @@ fun showSheet(activity: Activity, p: Palette, title: String, content: SheetBuild
     dialog.show()
     return dialog
 }
+
+/** How far down a page of the menu was when it closed. */
+class SheetScroll(var y: Int = 0)

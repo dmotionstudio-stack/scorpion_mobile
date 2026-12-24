@@ -2,7 +2,9 @@
 
 Scorpion's chat, voice and orb for Android phones. The AI model runs on the phone itself (llama.cpp through the Llamatik library), so chats and answers stay on the phone. The only time the app uses the internet is to download a model you choose, after showing you its size.
 
-- **Chat** with a local model, answers streaming in, with a Stop button.
+- **Chat** with a local model, answers streaming in with their formatting, with Stop, Copy, Listen, Share and Retry.
+- **Several chats**, kept only on the phone: open, search, share or delete them (Menu → Chats). *About you* tells the model what to keep in mind; *Memory* sets how far back it reads.
+- **Ask Scorpion** from other apps: share text to it, or select text and choose Ask Scorpion.
 - **Voice**: tap the orb or Talk to speak; answers can be read aloud with the phone's own voice.
 - **Models** (Menu → Models): Qwen3 4B (2.5 GB, best answers for phones with 8 GB or more), Qwen3 1.7B, Qwen2.5 1.5B, or any `.gguf` file on the phone.
 

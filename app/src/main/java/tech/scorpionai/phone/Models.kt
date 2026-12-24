@@ -160,8 +160,9 @@ class ModelStore(private val context: Context) {
     /** Copies the built-in model out of the app so the engine can read it as a file. Null when done, or a message. */
     fun extractBundled(m: ModelInfo, onProgress: (Long) -> Unit): String? {
         val target = fileFor(m)
-        val part = File(dir, m.file + ".part")
+        val part = partOf(m.file)
         try {
+            noRoom(m.bytes)?.let { return it }
             context.assets.open("models/" + m.file).use { src ->
                 FileOutputStream(part).use { out ->
                     val buf = ByteArray(1024 * 1024)
@@ -193,18 +194,82 @@ class ModelStore(private val context: Context) {
     /** Every model file on the phone (the downloaded ones and any that were picked). */
     fun installed(): List<File> = dir.listFiles { f -> f.isFile && f.name.endsWith(".gguf") }?.sortedBy { it.name } ?: emptyList()
 
-    /** Downloads a model (continuing a partly downloaded one); null when done, or a message. [cancelled] is asked often. */
-    fun download(m: ModelInfo, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean): String? {
-        val target = fileFor(m)
-        val part = File(dir, m.file + ".part")
+    private fun partOf(name: String) = File(dir, "$name.part")
+
+    /** Downloads that were started and not finished. */
+    fun unfinished(): List<File> = dir.listFiles { f -> f.isFile && f.name.endsWith(".part") }?.sortedBy { it.name } ?: emptyList()
+
+    /** Null when there is room for [bytes] more, or a message. (Some is left over: a phone that is completely full stops working well.) */
+    private fun noRoom(bytes: Long): String? {
+        val free = dir.usableSpace
+        val need = bytes + 100_000_000L
+        return if (free >= need) null else "There is not enough room on the phone: this needs " + sizeText(need) + " and " + sizeText(free) + " is free. Delete something (or a model you no longer use) and try again."
+    }
+
+    /** Every model file starts with these four letters. Anything else would only confuse the engine. */
+    private fun isModel(f: File): Boolean = try {
+        f.inputStream().use { i -> ByteArray(4).let { i.read(it) == 4 && String(it, Charsets.US_ASCII) == "GGUF" } }
+    } catch (_: Exception) {
+        false
+    }
+
+    private class Lost(message: String) : Exception(message)
+
+    /**
+     * Downloads a model (continuing a partly downloaded one); null when done, or a message. [cancelled] is asked often. When the connection drops
+     * (or the phone puts the app to sleep) it goes on by itself; [onWaiting] tells that it is waiting for that. It gives up after [patience]
+     * tries in a row that brought nothing.
+     */
+    fun download(m: ModelInfo, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean, onWaiting: () -> Unit = {}, patience: Int = 12, pause: Long = 2000): String? {
+        val part = partOf(m.file)
+        var failures = 0
+        while (true) {
+            if (part.length() > m.bytes) part.delete() // not the start of this file
+            val before = part.length()
+            if (before < m.bytes) {
+                noRoom(m.bytes - before)?.let { return it }
+                try {
+                    fetch(m, part, onProgress, cancelled)?.let { return it }
+                } catch (e: Exception) {
+                    if (part.length() > before) failures = 0
+                    if (++failures > patience) return "The connection keeps dropping. What is here is kept: start the download again to continue."
+                    onWaiting()
+                    // Longer and longer between the tries, up to half a minute.
+                    val until = System.currentTimeMillis() + (pause shl (failures - 1).coerceAtMost(4)).coerceAtMost(30_000)
+                    while (System.currentTimeMillis() < until) {
+                        if (cancelled()) return STOPPED
+                        Thread.sleep(minOf(200, pause))
+                    }
+                    continue
+                }
+            }
+            if (!isModel(part)) {
+                part.delete()
+                return "What was downloaded is not a model file. Try again, on another network if you can."
+            }
+            val target = fileFor(m)
+            if (target.exists()) target.delete()
+            if (!part.renameTo(target)) return "The model could not be saved."
+            onProgress(m.bytes, m.bytes)
+            return null
+        }
+    }
+
+    /** One connection: null when the file is complete, a message when trying again is no use; anything else is thrown and tried again. */
+    private fun fetch(m: ModelInfo, part: File, onProgress: (Long, Long) -> Unit, cancelled: () -> Boolean): String? {
+        var have = part.length()
+        val conn = URL(m.url).openConnection() as HttpURLConnection
         try {
-            var have = if (part.exists()) part.length() else 0L
-            val conn = URL(m.url).openConnection() as HttpURLConnection
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
             conn.instanceFollowRedirects = true
             if (have > 0) conn.setRequestProperty("Range", "bytes=$have-")
             val code = conn.responseCode
+            if (code == 416) {
+                part.delete()
+                throw Lost("start again")
+            }
+            if (code == 429 || code == 408 || code >= 500) throw Lost("busy: $code")
             if (code != 200 && code != 206) return "The download server answered $code."
             if (code == 200) have = 0L // it sent the whole file again
             conn.inputStream.use { input ->
@@ -213,11 +278,12 @@ class ModelStore(private val context: Context) {
                     var done = have
                     var last = 0L
                     while (true) {
-                        if (cancelled()) return "Download stopped. Start it again to continue."
+                        if (cancelled()) return STOPPED
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
+                        if (done > m.bytes) return "The file on the server is not the one this app knows. Please choose another model."
                         val now = System.currentTimeMillis()
                         if (now - last > 250) {
                             last = now
@@ -226,29 +292,36 @@ class ModelStore(private val context: Context) {
                     }
                 }
             }
-            if (part.length() != m.bytes) return "The download stopped early. Start it again to continue."
-            if (target.exists()) target.delete()
-            if (!part.renameTo(target)) return "The model could not be saved."
-            onProgress(m.bytes, m.bytes)
+            if (part.length() < m.bytes) throw Lost("stopped early")
             return null
-        } catch (e: Exception) {
-            return e.message ?: "The download failed."
+        } finally {
+            conn.disconnect()
         }
     }
 
     /** Copies a model file the person picked into the app's folder. Returns the saved file and a message (one of them is null). */
-    fun copyIn(uri: Uri, onProgress: (Long) -> Unit): Pair<File?, String?> {
+    fun copyIn(uri: Uri, onProgress: (Long, Long) -> Unit): Pair<File?, String?> {
+        var part: File? = null
         try {
             var name = "model.gguf"
+            var size = 0L
             context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (i >= 0 && c.moveToFirst()) name = c.getString(i) ?: name
+                if (c.moveToFirst()) {
+                    val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (i >= 0) name = c.getString(i) ?: name
+                    val s = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (s >= 0 && !c.isNull(s)) size = c.getLong(s)
+                }
             }
             if (!name.endsWith(".gguf", ignoreCase = true)) return Pair(null, "That is not a .gguf model file.")
-            val target = File(dir, name.replace('/', '_'))
+            name = name.replace('/', '_').dropLast(5) + ".gguf"
+            noRoom(size)?.let { return Pair(null, it) }
+            val target = File(dir, name)
+            // Copied under another name first: half a file never looks like a model, and one that is in use is not written over.
+            val copy = File(dir, "$name.copy").also { part = it }
             val input = context.contentResolver.openInputStream(uri) ?: return Pair(null, "That file could not be opened.")
             input.use { src ->
-                FileOutputStream(target).use { out ->
+                FileOutputStream(copy).use { out ->
                     val buf = ByteArray(256 * 1024)
                     var done = 0L
                     var last = 0L
@@ -260,14 +333,23 @@ class ModelStore(private val context: Context) {
                         val now = System.currentTimeMillis()
                         if (now - last > 250) {
                             last = now
-                            onProgress(done)
+                            onProgress(done, size)
                         }
                     }
                 }
             }
+            if (!isModel(copy)) return Pair(null, "That file is not a model this app can read.")
+            if (target.exists()) target.delete()
+            if (!copy.renameTo(target)) return Pair(null, "The file could not be saved.")
             return Pair(target, null)
         } catch (e: Exception) {
             return Pair(null, e.message ?: "The file could not be copied.")
+        } finally {
+            part?.delete()
         }
+    }
+
+    companion object {
+        const val STOPPED = "Download stopped. Start it again to continue."
     }
 }

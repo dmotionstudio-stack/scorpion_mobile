@@ -22,12 +22,15 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Looper
 import android.text.InputType
+import android.text.format.DateUtils
+import android.text.method.ScrollingMovementMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -37,9 +40,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /** Scorpion on the phone: chat, voice and the orb, with the model running on the phone itself. */
@@ -60,7 +64,7 @@ class MainActivity : ComponentActivity() {
     private val syncRunnable = Runnable { applyWake() }
     private var conversing = false // a hands-free conversation: it listens again by itself after each answer
     private var quietSince = 0L // when it started listening after the last answer (0: not yet); the conversation ends after 15 seconds without a word
-    private lateinit var floaters: LinearLayout // the Menu and Type buttons that float over the orb screen while the controls are hidden
+    private lateinit var floaters: LinearLayout // the buttons that float over the orb: Chat, Type and Menu while the controls are hidden, or Full screen
     private var wakeHold = false // true between the wake word and the start of listening for the question
     private lateinit var prefs: SharedPreferences
     private lateinit var palette: Palette
@@ -87,8 +91,13 @@ class MainActivity : ComponentActivity() {
     private lateinit var micBtn: Button
     private lateinit var progress: ProgressBar
 
-    private val worker = Executors.newSingleThreadExecutor()
-    private val history = mutableListOf<Pair<String, String>>() // role to text, oldest first
+    private lateinit var chats: ChatStore
+    private lateinit var chat: Chat // the conversation on the screen
+    private val history get() = chat.messages // role to text, oldest first
+    private val deleted = HashSet<Long>() // conversations that were deleted: an answer still being written does not bring them back
+    private val written = HashMap<TextView, String>() // what each answer on the screen says, with the marks the model wrote
+    private var actions: LinearLayout? = null // Copy, Share and so on, under the last answer
+    private var cutOff = false // the last answer stopped because it reached the longest length
 
     private var generating = false
     private var modelLoading = false
@@ -134,7 +143,13 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var cancelDownload = false
 
-    private val systemPrompt = "You are Scorpion, a helpful AI assistant that runs privately on this phone. Be clear and concise, and answer in the language the person writes in."
+    /** What the model is told first: who it is, the day and the time (it cannot know them otherwise), and what the person wants it to keep in mind. */
+    private fun systemPrompt(): String {
+        val about = prefs.getString("about", "").orEmpty().trim()
+        return "You are Scorpion, a helpful AI assistant that runs privately on this phone. Be clear and concise, and answer in the language the person writes in." +
+            " Today is " + SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH).format(Date()) + ", and the time is " + SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date()) + "." +
+            (if (about.isEmpty()) "" else "\n\nThe person you talk with wrote this about themselves and how you should answer:\n$about")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -144,13 +159,17 @@ class MainActivity : ComponentActivity() {
         prefs = getSharedPreferences("scorpion", MODE_PRIVATE)
         palette = Themes.resolve(prefs.getString("theme", null), prefs.getString("mode", null), isSystemDark())
         phone = phoneInfo(this)
+        volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys are for its voice, also while it is quiet
+        chats = ChatStore(File(filesDir, "chats"))
+        chats.takeOver(File(filesDir, "chat.json"))
+        chat = chats.all().firstOrNull() ?: chats.fresh()
         buildUi()
         voice = Voice(
             this,
             onPartial = { s ->
                 input.setText(s)
                 input.setSelection(s.length)
-                if (orbFull) caption.text = s
+                if (orbFull) setCaption(s)
             },
             onHeard = { s ->
                 input.setText("")
@@ -230,21 +249,17 @@ class MainActivity : ComponentActivity() {
             onHeardText = { text -> setStatus("Heard: \"" + text.take(60) + "\" (say Hey Scorpion)") },
             onProblem = { msg ->
                 prefs.edit().putBoolean("wake", false).apply()
-                keepScreenOn(false)
+                syncScreen()
                 toast(msg)
             },
         )
-        keepScreenOn(prefs.getBoolean("wake", false))
+        syncScreen()
         face = FaceTrack(this) { seen -> runOnUiThread { onFace(seen) } }
-        ticker.post(beat)
-        // The spoken hello, once, when the app starts (not when it is turned around or comes back).
-        if (savedInstanceState == null && prefs.getBoolean("intro", true)) introduce()
-        loadChat()
-        if (history.isEmpty()) {
-            addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. I come with a light model, so we can talk right away with no internet. For better answers, open Menu, then Model, and download a larger one when you have Wi-Fi.", false)
-        }
-        val saved = prefs.getString("model", null)
-        if (saved != null && File(saved).exists()) loadModel(File(saved)) else useBuiltIn()
+        val shared = savedInstanceState == null && takeShared(intent)
+        // The spoken hello, once, when the app starts (not when it is turned around, comes back, or is asked about something from another app).
+        if (savedInstanceState == null && !shared && prefs.getBoolean("intro", true)) introduce()
+        showChat()
+        loadFirstModel()
         updateButtons()
     }
 
@@ -254,6 +269,7 @@ class MainActivity : ComponentActivity() {
         applyWake() // the microphone is let go of at once when the app is left
         applyFace() // and so is the camera
         orb.pause()
+        ticker.removeCallbacks(beat)
         super.onPause()
     }
 
@@ -262,12 +278,49 @@ class MainActivity : ComponentActivity() {
         resumed = true
         unlock.restore()
         orb.resume()
+        ticker.removeCallbacks(beat)
+        ticker.post(beat)
         syncWake()
         applyFace()
     }
 
+    /** Another app shared some text while this one was open. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeShared(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (prefs.getString("mode", null) == "system") applyPalette() // the phone went dark or light
+    }
+
+    /** Text that was shared with the app, or selected in another one: it goes into the text box, to be sent (or not) by the person. */
+    private fun takeShared(intent: Intent?): Boolean {
+        val text = when (intent?.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            else -> null
+        }?.trim()?.take(20_000)
+        if (text.isNullOrEmpty()) return false
+        if (conversing) endConversation("Conversation ended.")
+        input.setText(text + "\n\n")
+        input.setSelection(input.text.length)
+        startTyping()
+        return true
+    }
+
+    /** The text box, with the keyboard up. */
+    private fun startTyping() {
+        if (orbFull) showControls()
+        input.requestFocus()
+        input.postDelayed({ getSystemService(InputMethodManager::class.java)?.showSoftInput(input, 0) }, 200)
+    }
+
     override fun onDestroy() {
         ticker.removeCallbacksAndMessages(null)
+        cancelDownload = true // (what is here is kept, and continued the next time)
         wake.stop()
         face.stop()
         voice.close()
@@ -335,7 +388,9 @@ class MainActivity : ComponentActivity() {
         caption.maxWidth = dp(if (tablet) 760 else 600)
         caption.setLineSpacing(0f, 1.1f)
         caption.gravity = Gravity.CENTER
-        caption.maxLines = 7
+        caption.maxLines = 7 // a longer answer can be scrolled
+        caption.movementMethod = ScrollingMovementMethod()
+        caption.setOnClickListener { onOrbTap() }
         caption.setPadding(dp(24), dp(14), dp(24), dp(14))
         caption.setTextColor(0xFFFFFFFF.toInt())
         val fade = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xCC05070D.toInt()))
@@ -350,13 +405,15 @@ class MainActivity : ComponentActivity() {
         floaters = LinearLayout(this)
         floaters.orientation = LinearLayout.HORIZONTAL
         floaters.visibility = View.GONE
-        for ((label, action) in listOf<Pair<String, () -> Unit>>("Type" to { showControls(); input.requestFocus() }, "Menu" to { openMenu() })) {
+        for ((label, action) in listOf<Pair<String, () -> Unit>>("Full screen" to { setOrbFull(true) }, "Chat" to { setOrbFull(false) }, "Type" to { startTyping() }, "Menu" to { openMenu() })) {
             val b = TextView(this)
             b.text = label
             b.typeface = Fonts.mono
             b.textSize = 12f
             b.setTextColor(0xCCFFFFFF.toInt())
             b.setPadding(dp(12), dp(8), dp(12), dp(8))
+            b.minHeight = dp(48)
+            b.gravity = Gravity.CENTER
             b.setOnClickListener { action() }
             floaters.addView(b)
         }
@@ -405,7 +462,7 @@ class MainActivity : ComponentActivity() {
         sendBtn = Button(this)
         sendBtn.text = "Send"
         sendBtn.setOnClickListener {
-            if (generating) Brain.stop() else send(input.text.toString())
+            if (generating) stopAnswer() else send(input.text.toString())
         }
         bar.addView(sendBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
         root.addView(bar)
@@ -427,7 +484,7 @@ class MainActivity : ComponentActivity() {
 
     private fun addBubble(text: String, mine: Boolean): TextView {
         val tv = TextView(this)
-        tv.text = text
+        if (mine) tv.text = text else setAnswer(tv, text)
         tv.typeface = Fonts.body
         tv.textSize = 16.5f
         tv.setLineSpacing(0f, 1.18f)
@@ -444,6 +501,24 @@ class MainActivity : ComponentActivity() {
         scrollDown()
         return tv
     }
+
+    /** Puts an answer on the screen, with its bold words, lists and code. */
+    private fun setAnswer(tv: TextView, text: String) {
+        written[tv] = text
+        tv.text = richText(Markdown.parse(text), palette, resources.displayMetrics.density)
+    }
+
+    /** The text under the orb. With [follow] the end of a long answer stays in view while it is written, unless it was scrolled back. */
+    private fun setCaption(raw: String, follow: Boolean = false) {
+        fun lowest() = ((caption.layout?.height ?: 0) - (caption.height - caption.totalPaddingTop - caption.totalPaddingBottom)).coerceAtLeast(0)
+        val atEnd = caption.scrollY >= lowest() - dp(40)
+        // (The orb screen is dark in every theme, so its code and quotes take the dark colours.)
+        caption.text = richText(Markdown.parse(raw), Themes.resolve(palette.id, "dark", true), resources.displayMetrics.density)
+        if (!follow) caption.scrollTo(0, 0) else if (atEnd) caption.post { caption.scrollTo(0, lowest()) }
+    }
+
+    /** True when the end of the conversation is in view: only then does the page follow an answer being written. */
+    private fun atBottom() = list.height - scroll.scrollY - scroll.height < dp(100)
 
     private fun scrollDown() {
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
@@ -596,7 +671,9 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) { /* no sound: it still listens */ }
     }
 
-    private fun keepScreenOn(on: Boolean) {
+    /** The screen stays on while it always listens, and during a download (with the screen off the phone stops the download). */
+    private fun syncScreen() {
+        val on = prefs.getBoolean("wake", false) || downloading != null || neuralBusy
         if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
@@ -614,7 +691,7 @@ class MainActivity : ComponentActivity() {
     private fun setWake(on: Boolean): Boolean {
         if (!on) {
             prefs.edit().putBoolean("wake", false).apply()
-            keepScreenOn(false)
+            syncScreen()
             syncWake()
             return true
         }
@@ -627,7 +704,7 @@ class MainActivity : ComponentActivity() {
             return true
         }
         prefs.edit().putBoolean("wake", true).apply()
-        keepScreenOn(true)
+        syncScreen()
         syncWake()
         return true
     }
@@ -653,20 +730,36 @@ class MainActivity : ComponentActivity() {
 
     private fun send(raw: String) {
         val text = raw.trim()
-        if (text.isEmpty() || generating || modelLoading) return
-        val path = Brain.loadedPath
-        if (path == null) {
-            toast("Choose or download a model first: Menu, then Models.")
+        if (text.isEmpty()) return
+        if (generating || modelLoading) {
+            toast(if (generating) "Still answering: press Stop first." else "The model is still loading. One moment.")
             return
         }
+        if (Brain.loadedPath == null) {
+            toast("Choose or download a model first: Menu, then Model.")
+            return
+        }
+        input.setText("")
+        if (history.isEmpty()) list.removeAllViews() // the greeting
+        history.add(Pair("user", text))
+        addBubble(text, true)
+        chat.changed = System.currentTimeMillis()
+        chats.save(chat)
+        answer()
+    }
+
+    /** Lets the model answer the last thing that was said. */
+    private fun answer() {
+        val path = Brain.loadedPath ?: return
+        if (generating || modelLoading || history.lastOrNull()?.first != "user") return
         voice.stopSpeaking()
         speaking = false
         generating = true
-        input.setText("")
-        history.add(Pair("user", text))
-        addBubble(text, true)
-        saveChat()
+        cutOff = false
+        removeActions()
+        val mine = chat // the answer belongs to this conversation, also when another one is opened meanwhile
         val view = addBubble("...", false)
+        if (orbFull) setCaption("...")
         updateButtons()
 
         speakAloud = conversing || (speakNext && prefs.getBoolean("voice", true))
@@ -680,42 +773,49 @@ class MainActivity : ComponentActivity() {
         val messages = buildMessages(path)
         val written = StringBuilder()
         val started = System.currentTimeMillis()
+        var firstAt = 0L
         var pieces = 0
         var lastShown = 0L
         setStatus("Thinking ...")
+        Brain.ready()
         worker.execute {
             Brain.reply(
                 messages,
                 emit = { piece ->
                     written.append(piece)
-                    pieces++
+                    if (pieces++ == 0) firstAt = System.currentTimeMillis()
                     if (speakAloud) {
-                        val chunk = nextSpeech(Brain.clean(written.toString()), false)
+                        val chunk = nextSpeech(Markdown.withoutCode(Brain.clean(written.toString())), false)
                         if (chunk != null) runOnUiThread { speakChunk(chunk) }
                     }
                     val now = System.currentTimeMillis()
                     // The screen is updated about ten times a second, not for every word: each update costs time the model could use.
                     if (now - lastShown >= 100) {
                         lastShown = now
-                        val shown = Brain.clean(written.toString())
-                        val rate = pieces * 1000.0 / (now - started).coerceAtLeast(1)
+                        val shown = Brain.clean(written.toString()).ifEmpty { "..." }
+                        val rate = pieces * 1000.0 / (now - firstAt).coerceAtLeast(1)
+                        val counted = now - firstAt > 1000
                         runOnUiThread {
-                            view.text = if (shown.isEmpty()) "..." else shown
-                            if (orbFull) caption.text = if (shown.isEmpty()) "..." else shown
-                            setStatus("Answering: %.1f tokens per second".format(rate))
-                            scrollDown()
+                            if (mine === chat && generating) {
+                                val follow = atBottom()
+                                setAnswer(view, shown)
+                                if (orbFull) setCaption(shown, true)
+                                if (counted) setStatus("Answering: %.1f tokens per second".format(rate))
+                                if (follow) scrollDown()
+                            }
                         }
                     }
                 },
                 finish = { problem ->
-                    val finalText = Brain.clean(written.toString())
+                    val finalText = Brain.clean(written.toString()).trimEnd()
                     val seconds = (System.currentTimeMillis() - started) / 1000.0
                     val summary = if (pieces > 0) "Answered in %.0f s (%d tokens, %.1f per second)".format(seconds, pieces, pieces / seconds.coerceAtLeast(0.001)) else null
-                    val rest = if (speakAloud) nextSpeech(finalText, true) else null
+                    val rest = if (speakAloud) nextSpeech(Markdown.withoutCode(finalText), true) else null
                     runOnUiThread {
                         if (rest != null) speakChunk(rest)
                         if (speakAloud) voice.closeStream()
-                        finishReply(view, finalText, problem)
+                        cutOff = pieces >= Prompt.ANSWER * 0.95
+                        finishReply(mine, view, finalText, problem)
                         if (summary != null) setStatus(summary)
                     }
                 },
@@ -723,18 +823,239 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun finishReply(view: TextView, text: String, problem: String?) {
+    private fun finishReply(mine: Chat, view: TextView, text: String, problem: String?) {
         generating = false
-        if (text.isEmpty()) {
-            view.text = if (problem != null) "Sorry, something went wrong: $problem" else "(no answer)"
-        } else {
-            view.text = text
-            history.add(Pair("assistant", text))
-            saveChat()
+        if (text.isNotEmpty() && mine.id !in deleted) {
+            mine.messages.add(Pair("assistant", text))
+            mine.changed = System.currentTimeMillis()
+            chats.save(mine)
         }
-        if (orbFull) caption.text = view.text
+        if (mine === chat) {
+            val follow = atBottom()
+            val shown = text.ifEmpty { if (problem != null) "Sorry, something went wrong: $problem" else "Stopped before there was an answer." }
+            setAnswer(view, shown)
+            if (orbFull) setCaption(shown, true)
+            showActions(text)
+            if (follow) scrollDown()
+        }
         updateButtons()
         if (!speakAloud || text.isEmpty()) resumeConversation()
+    }
+
+    /** Stops the answer, written and spoken. */
+    private fun stopAnswer() {
+        speakAloud = false
+        voice.stopSpeaking()
+        speaking = false
+        Brain.stop()
+        refreshOrb()
+    }
+
+    private fun removeActions() {
+        actions?.let { list.removeView(it) }
+        actions = null
+    }
+
+    /** What can be done with the last answer ([text]; empty when there is none, and it can only be tried again). */
+    private fun showActions(text: String) {
+        removeActions()
+        val line = LinearLayout(this)
+        line.orientation = LinearLayout.HORIZONTAL
+        val can = ArrayList<Pair<String, () -> Unit>>()
+        if (text.isNotEmpty()) {
+            if (cutOff) can.add("Continue" to { send("Continue.") })
+            can.add("Copy" to { copy(Markdown.parse(text).text) })
+            can.add("Listen" to { readAloud(text) })
+            can.add("Share" to { share(Markdown.parse(text).text) })
+        }
+        can.add("Retry" to { retry() })
+        for ((label, action) in can) {
+            val b = TextView(this)
+            b.text = label
+            b.typeface = Fonts.mono
+            b.textSize = 12f
+            b.setTextColor(palette.accentText)
+            b.gravity = Gravity.CENTER
+            b.minHeight = dp(48)
+            b.setPadding(dp(10), 0, dp(10), 0)
+            b.setOnClickListener { action() }
+            line.addView(b)
+        }
+        // On a narrow screen, or with large letters, the row can be pushed sideways.
+        val holder = LinearLayout(this)
+        val scroller = android.widget.HorizontalScrollView(this)
+        scroller.isHorizontalScrollBarEnabled = false
+        scroller.addView(line)
+        holder.addView(scroller)
+        list.addView(holder, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+        actions = holder
+    }
+
+    private fun copy(text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Scorpion", text))
+        if (Build.VERSION.SDK_INT < 33) toast("Copied") // newer phones say so themselves
+    }
+
+    private fun share(text: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+        startActivity(Intent.createChooser(send, "Share"))
+    }
+
+    /** Says an answer aloud, or stops saying it. */
+    private fun readAloud(text: String) {
+        if (generating || listening) return
+        if (speaking) {
+            voice.stopSpeaking()
+            speaking = false
+            refreshOrb()
+            return
+        }
+        sayAloud(Markdown.withoutCode(text))
+    }
+
+    /** Asks for another answer to the same question. */
+    private fun retry() {
+        if (generating || modelLoading) return
+        if (history.lastOrNull()?.first == "assistant") history.removeAt(history.size - 1)
+        showChat()
+        answer()
+    }
+
+    // ---------------------------------------------------------------- conversations
+
+    /** Puts the conversation on the screen: its last part, with the earlier part one tap away. */
+    private fun showChat(all: Boolean = false) {
+        list.removeAllViews()
+        written.clear()
+        actions = null
+        cutOff = false
+        val from = if (all) 0 else (history.size - 40).coerceAtLeast(0)
+        if (from > 0) addPrompt("Show the earlier messages (" + from + ")") {
+            showChat(true)
+            scroll.post { scroll.scrollTo(0, 0) }
+        }
+        for (i in from until history.size) addBubble(history[i].second, history[i].first == "user")
+        if (history.isEmpty()) {
+            if (prefs.getBoolean("greeted", false)) {
+                addBubble("What shall we talk about?", false)
+            } else {
+                prefs.edit().putBoolean("greeted", true).apply()
+                addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. I come with a light model, so we can talk right away with no internet. For better answers, open Menu, then Model, and download a larger one when you have Wi-Fi.", false)
+            }
+            for (s in listOf("Explain how rainbows form", "Help me write a kind birthday message", "Give me an idea for dinner tonight")) addPrompt(s) { send(s) }
+        } else if (!generating) {
+            showActions(history.last().let { if (it.first == "assistant") it.second else "" })
+        }
+        if (orbFull) setCaption(history.lastOrNull { it.first == "assistant" }?.second ?: "")
+        scrollDown()
+    }
+
+    /** A line in the conversation that can be tapped. */
+    private fun addPrompt(text: String, onClick: () -> Unit) {
+        val tv = TextView(this)
+        tv.text = text
+        tv.typeface = Fonts.body
+        tv.textSize = 15f
+        tv.tag = "prompt"
+        tv.gravity = Gravity.CENTER_VERTICAL
+        tv.minHeight = dp(48)
+        tv.setPadding(dp(16), dp(8), dp(16), dp(8))
+        tv.setOnClickListener { onClick() }
+        styleBubble(tv, false)
+        list.addView(tv, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+    }
+
+    private fun openChat(c: Chat) {
+        if (conversing) endConversation("Conversation ended.")
+        if (generating) stopAnswer() else if (speaking) micClicked()
+        chat = c
+        showChat()
+    }
+
+    private fun openChats(back: (() -> Unit)? = { openMenu() }) {
+        val all = chats.all()
+        showSheet(this, palette, "Chats", back) {
+            row("New chat", null, null, onClick = { openChat(chats.fresh()) })
+            if (all.isEmpty()) return@showSheet note("Your conversations are kept here, only on this phone.")
+            var found: android.widget.LinearLayout? = null
+            fun fill(words: String) {
+                val into = found ?: return
+                into.removeAllViews()
+                val hits = all.filter { c -> words.isBlank() || c.messages.any { it.second.contains(words.trim(), ignoreCase = true) } }
+                into(into) {
+                    if (hits.isEmpty()) note("Nothing found.")
+                    for (c in hits.take(200)) {
+                        val time = if (System.currentTimeMillis() - c.changed < DateUtils.MINUTE_IN_MILLIS) "Just now" else DateUtils.getRelativeTimeSpanString(c.changed, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
+                        row(c.title, time + ", " + c.messages.size + (if (c.messages.size == 1) " message" else " messages"), if (c.id == chat.id) "Open" else null, onHold = {
+                            close()
+                            deleteChat(c, back)
+                        }, onClick = { openChat(c) })
+                    }
+                }
+            }
+            field("Search in your chats") { fill(it) }
+            note("Hold a chat to delete it.")
+            found = region()
+            fill("")
+            row("Delete all chats", "Every conversation on this phone", null, onClick = {
+                confirm("Delete all chats?", "All " + all.size + " of your conversations are deleted from this phone. This cannot be undone.", "Delete all") {
+                    all.forEach { deleted.add(it.id) }
+                    deleted.add(chat.id)
+                    chats.deleteAll()
+                    openChat(chats.fresh())
+                }
+            })
+        }
+    }
+
+    private fun deleteChat(c: Chat, back: (() -> Unit)?) {
+        confirm("Delete this chat?", "\"" + c.title + "\"\n\nThis cannot be undone.", "Delete", { openChats(back) }) {
+            deleted.add(c.id)
+            chats.delete(c.id)
+            if (c.id == chat.id) openChat(chats.fresh())
+            openChats(back)
+        }
+    }
+
+    private fun confirm(title: String, text: String, yes: String, onNo: () -> Unit = {}, onYes: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(text)
+            .setPositiveButton(yes) { _, _ -> onYes() }
+            .setNegativeButton("Keep") { _, _ -> onNo() }
+            .show()
+    }
+
+    /** What the person wants the model to keep in mind in every chat. */
+    private fun openInstructions() {
+        val box = EditText(this)
+        box.setText(prefs.getString("about", ""))
+        box.hint = "For example: My name is Sam. I am learning Spanish. Keep answers short."
+        box.typeface = Fonts.body
+        box.textSize = 16f
+        box.minLines = 4
+        box.maxLines = 8
+        box.gravity = Gravity.TOP
+        box.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        box.filters = arrayOf(android.text.InputFilter.LengthFilter(800))
+        val around = FrameLayout(this)
+        around.setPadding(dp(20), dp(8), dp(20), 0)
+        around.addView(box)
+        AlertDialog.Builder(this).setTitle("About you").setMessage("Scorpion keeps this in mind in every chat. It stays on this phone.").setView(around)
+            .setPositiveButton("Save") { _, _ -> prefs.edit().putString("about", box.text.toString().trim()).apply() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private val recalls = listOf(2500 to "Normal", 5000 to "Longer", 7000 to "Longest")
+
+    private fun recallName() = recalls.firstOrNull { it.first == prefs.getInt("recall", 2500) }?.second ?: "Normal"
+
+    private fun openRecall() {
+        showSheet(this, palette, "Memory", { openMenu() }) {
+            note("How much of the conversation the model reads again before each answer. More means that it remembers further back, and that you wait longer for an answer to begin.")
+            for ((n, name) in recalls) {
+                row(name, "About the last " + n / 5 / 100 * 100 + " words", if (name == recallName()) "Selected" else null, onClick = { prefs.edit().putInt("recall", n).apply() })
+            }
+        }
     }
 
     /** The orb screen: the orb (or humanoid) fills the phone with the answer under it; otherwise it is small above the chat. */
@@ -751,7 +1072,7 @@ class MainActivity : ComponentActivity() {
         // Below the menu bar and the Type and Menu buttons in the orb screen; at the top of the small orb otherwise.
         activity.layoutParams = (activity.layoutParams as FrameLayout.LayoutParams).apply { topMargin = dp(if (on) 88 else 6) }
         if (on) {
-            caption.text = history.lastOrNull { it.first == "assistant" }?.second ?: ""
+            setCaption(history.lastOrNull { it.first == "assistant" }?.second ?: "")
             controlsShown = false
             header.visibility = View.GONE
             bar.visibility = View.GONE
@@ -769,7 +1090,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun updateFloaters() {
-        floaters.visibility = if (orbFull && !controlsShown) View.VISIBLE else View.GONE
+        // In the orb screen: Chat, Type and Menu, while the menu bar and the text box are hidden. Over the small orb: the way back to the full screen.
+        for (i in 0 until floaters.childCount) floaters.getChildAt(i).visibility = if ((i == 0) != orbFull) View.VISIBLE else View.GONE
+        floaters.visibility = if (orbFull && controlsShown) View.GONE else View.VISIBLE
+        floaters.layoutParams = (floaters.layoutParams as FrameLayout.LayoutParams).apply { topMargin = dp(if (orbFull) 28 else 0) }
     }
 
     /** In the orb screen the menu bar and the text box float over the orb (it fills the whole phone); otherwise they are in the page as usual. */
@@ -832,12 +1156,7 @@ class MainActivity : ComponentActivity() {
             micClicked()
             return
         }
-        // The answer is stopped, written and spoken; in a conversation it listens for the next thing then.
-        speakAloud = false
-        voice.stopSpeaking()
-        speaking = false
-        Brain.stop()
-        refreshOrb()
+        stopAnswer() // (in a conversation it listens for the next thing then)
     }
 
     /** Full screen: the status bar and the navigation bar go away (a swipe from the edge brings them back for a moment). */
@@ -887,42 +1206,18 @@ class MainActivity : ComponentActivity() {
 
     /** The system prompt and as much of the conversation as fits the model's memory (newest first). */
     private fun buildMessages(modelPath: String): List<Pair<String, String>> {
-        val picked = ArrayList<Pair<String, String>>()
-        var size = 0
-        for (i in history.indices.reversed()) {
-            size += history[i].second.length
-            // Every answer starts by reading the whole conversation again, so a long one makes each answer slower: keep the recent part.
-            if (size > 2500 && picked.isNotEmpty()) break
-            picked.add(0, history[i])
-        }
+        val system = systemPrompt()
+        // Every answer starts by reading the whole conversation again, so a long one makes each answer slower: only the recent part is kept.
+        val choice = Prompt.pick(history, system, prefs.getInt("recall", 2500))
+        if (choice.shortened) toast("That is more than the model can read at once: the middle part is left out.")
+        val picked = choice.messages.toMutableList()
         // (The 2507 "Instruct" versions have no thinking phase, so they need no switch.)
         // (Qwen3.5 models turn their thinking off differently: Brain.reply skips it.)
         if (modelPath.contains("Qwen3", ignoreCase = true) && !modelPath.contains("Qwen3.5", ignoreCase = true) && !modelPath.contains("2507") && picked.isNotEmpty() && picked.last().first == "user") {
             // Qwen3 can "think" for a long time first: on a phone, answer straight away.
             picked[picked.size - 1] = Pair("user", picked.last().second + " /no_think")
         }
-        return listOf(Pair("system", systemPrompt)) + picked
-    }
-
-    private fun saveChat() {
-        try {
-            val a = JSONArray()
-            for ((r, t) in history) a.put(JSONObject().put("r", r).put("t", t))
-            File(filesDir, "chat.json").writeText(a.toString())
-        } catch (_: Exception) { /* the conversation is just not kept */ }
-    }
-
-    private fun loadChat() {
-        try {
-            val f = File(filesDir, "chat.json")
-            if (!f.exists()) return
-            val a = JSONArray(f.readText())
-            for (i in 0 until a.length()) {
-                val o = a.getJSONObject(i)
-                history.add(Pair(o.getString("r"), o.getString("t")))
-                addBubble(o.getString("t"), o.getString("r") == "user")
-            }
-        } catch (_: Exception) { /* start fresh */ }
+        return listOf(Pair("system", system)) + picked
     }
 
     // ---------------------------------------------------------------- voice
@@ -1030,15 +1325,44 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- models
 
+    /**
+     * Starts the model that was used last. One that closed the app twice in a row while it was loading (too big for the memory, mostly) is not
+     * tried a third time: otherwise the app could never be opened again.
+     */
+    private fun loadFirstModel() {
+        val saved = prefs.getString("model", null)?.let { File(it) }?.takeIf { it.exists() }
+        val died = if (firstStart) prefs.getString("loading", null) else null
+        firstStart = false
+        val times = if (died == null) 0 else prefs.getInt("loadfails", 0) + 1
+        prefs.edit().putInt("loadfails", times).remove("loading").apply()
+        if (died != null && times >= 2) {
+            prefs.edit().putInt("loadfails", 0).remove("model").apply()
+            val name = File(died).name
+            if (name != builtIn().file) {
+                toast(name.removeSuffix(".gguf") + " closed the app while it was loading, so the built-in model is used. A smaller model may work.")
+                useBuiltIn()
+            } else {
+                setStatus("The model closed the app while it was loading. Close other apps, then choose it again in Menu, Model.")
+                updateButtons()
+            }
+            return
+        }
+        if (saved != null) loadModel(saved) else useBuiltIn()
+    }
+
     private fun loadModel(file: File) {
+        if (generating) stopAnswer()
         modelLoading = true
         setStatus("Loading ${file.name} ...")
         intro?.setStatus("Loading the model ...")
         intro?.setProgress(-1f)
         updateButtons()
         worker.execute {
+            prefs.edit().putString("loading", file.absolutePath).commit() // written down first: see loadFirstModel
             val ok = try { Brain.load(file.absolutePath) } catch (_: Throwable) { false }
+            prefs.edit().remove("loading").putInt("loadfails", 0).commit()
             runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
                 modelLoading = false
                 if (ok) {
                     prefs.edit().putString("model", file.absolutePath).apply()
@@ -1131,7 +1455,7 @@ class MainActivity : ComponentActivity() {
                     if (m.uncensored) "\n\nThis model has had its refusals removed: it will answer almost anything, including things you may find offensive, and it can be wrong or unsafe. You are responsible for how you use it." else "",
             )
             .setPositiveButton(if (tooBig(m, phone)) "Download anyway" else "Download") { _, _ -> startDownload(m) }
-            .setNegativeButton("Not now", null)
+            .setNegativeButton("Not now") { _, _ -> openModels() }
             .show()
     }
 
@@ -1145,6 +1469,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         downloading = m
+        syncScreen()
         cancelDownload = false
         progress.progress = 0
         progress.visibility = View.VISIBLE
@@ -1164,9 +1489,17 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 { cancelDownload },
+                onWaiting = {
+                    runOnUiThread {
+                        setStatus("The connection dropped. Waiting to go on with ${m.name} ...")
+                        intro?.setStatus("The connection dropped. Waiting to go on ...")
+                    }
+                },
             )
             runOnUiThread {
                 downloading = null
+                syncScreen()
+                if (isDestroyed) return@runOnUiThread
                 progress.visibility = View.GONE
                 if (problem == null) {
                     loadModel(store.fileFor(m))
@@ -1195,8 +1528,11 @@ class MainActivity : ComponentActivity() {
         progress.progress = 0
         progress.visibility = View.VISIBLE
         Thread {
-            val (file, problem) = store.copyIn(uri) { done ->
-                runOnUiThread { setStatus("Copying the model file: ${sizeText(done)}") }
+            val (file, problem) = store.copyIn(uri) { done, total ->
+                runOnUiThread {
+                    if (total > 0) progress.progress = (done * 1000 / total).toInt().coerceIn(0, 1000)
+                    setStatus("Copying the model file: ${sizeText(done)}" + if (total > 0) " of ${sizeText(total)}" else "")
+                }
             }
             runOnUiThread {
                 progress.visibility = View.GONE
@@ -1207,11 +1543,19 @@ class MainActivity : ComponentActivity() {
 
     // ---------------------------------------------------------------- menu
 
+    private val menuScroll = SheetScroll()
+
     private fun openMenu() {
         val model = Brain.loadedPath?.let { File(it).name.removeSuffix(".gguf") } ?: "none yet"
         val look = if (orb.look == "humanoid") "Humanoid" else "Orb"
         val orbColour = ORB_COLOURS.firstOrNull { it.second == orbColourSetting() }?.first ?: "Custom"
-        showSheet(this, palette, "Scorpion") {
+        showSheet(this, palette, "Scorpion", scroll = menuScroll) {
+            section("Chat")
+            row("New chat", null, null, onClick = { openChat(chats.fresh()) })
+            row("Chats", "Open, search or delete your conversations", null, onClick = { openChats() })
+            if (history.isNotEmpty()) row("Share this chat", "As text, to an app you choose", null, onClick = { share(chat.asText()) })
+            row("About you", "What Scorpion should know, and how it should answer", if (prefs.getString("about", "").isNullOrBlank()) "Empty" else "Set", onClick = { openInstructions() })
+            row("Memory", "How far back in a conversation it remembers", recallName(), onClick = { openRecall() })
             section("Model")
             row("Model", "Choose, download or switch the AI that runs on this phone", model, onClick = { openModels() })
             section("Appearance")
@@ -1258,18 +1602,13 @@ class MainActivity : ComponentActivity() {
                     syncWake()
                 },
             )
-            section("Chat")
-            row("Clear the conversation", null, null, onClick = { clearChat() })
             section("Help")
             row("Voice and camera check", "Shows why the microphone or the camera may not be working", null, onClick = { openChecks() })
             row("Last crash", "Why the app closed the last times (send this if it closes by itself)", null, onClick = {
                 val report = CrashLog.report(this@MainActivity)
                 AlertDialog.Builder(this@MainActivity).setTitle("Last crash").setMessage(report)
                     .setPositiveButton("OK", null)
-                    .setNeutralButton("Copy") { _, _ ->
-                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Scorpion report", report))
-                        toast("Copied")
-                    }
+                    .setNeutralButton("Copy") { _, _ -> copy(report) }
                     .show()
             })
             row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
@@ -1285,7 +1624,7 @@ class MainActivity : ComponentActivity() {
         val offline = onDeviceSpeechAvailable(this)
         val wakeOn = prefs.getBoolean("wake", false)
         val faceOn = prefs.getBoolean("face", false)
-        showSheet(this, palette, "Voice and camera check") {
+        showSheet(this, palette, "Voice and camera check", { openMenu() }) {
             section("Microphone")
             row("Microphone allowed", if (mic) null else "Phone settings, Apps, Scorpion, Permissions, Microphone", yn(mic), keepOpen = true, onClick = {})
             row("Offline speech recognition", if (offline) null else "Needed for Always listening: install the offline pack for your language (Google app, Settings, Voice, Offline speech recognition)", yn(offline), keepOpen = true, onClick = {})
@@ -1315,7 +1654,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openModels(start: String = "All") {
         val current = Brain.loadedPath?.let { File(it).name }
-        showSheet(this, palette, "Models") {
+        showSheet(this, palette, "Models", { openMenu() }) {
             note("Your phone: " + phone.summary + ". The models run on the phone's processor, so a smaller one answers faster. Pick a category:")
             val list = region()
             fun fill(category: String) {
@@ -1343,6 +1682,7 @@ class MainActivity : ComponentActivity() {
                 if (here.isEmpty()) note("No model yet. The built-in one is copied out on the first start.")
                 for (m in here) modelRow(m, current, null)
                 ownFiles(current)
+                removable(current)
             }
             "Light" -> show("Light: under 1.5 GB", "The quickest, with the simplest answers. Good for short questions.", all.filter { it.light }.sortedBy { it.bytes })
             "Medium" -> show("Medium: 1.5 to 4.5 GB", "A good balance of answer quality and speed.", all.filter { !it.light && !it.large }.sortedBy { it.bytes })
@@ -1399,6 +1739,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** The files that can be deleted to make room: not the model in use, nor the one that comes with the app (it would only be copied out again). */
+    private fun SheetBuilder.removable(current: String?) {
+        val busy = downloading?.let { it.file + ".part" }
+        val files = store.installed().filter { it.name != current && !(it.name == builtIn().file && store.hasBundled(builtIn())) } + store.unfinished().filter { it.name != busy && !modelLoading }
+        if (files.isEmpty()) return
+        section("Free up space")
+        for (f in files) {
+            val half = f.name.endsWith(".part")
+            val name = f.name.removeSuffix(".part").removeSuffix(".gguf")
+            row("Delete " + name, (if (half) "A download that was not finished, " else "") + sizeText(f.length()), null, onClick = {
+                confirm("Delete this model?", name + " (" + sizeText(f.length()) + ") is deleted from this phone. To use it again it has to be downloaded or copied again.", "Delete", { openModels("Installed") }) {
+                    if (f.name == Brain.loadedPath?.let { File(it).name }) toast("That model is in use.") else if (!f.delete()) toast("It could not be deleted.")
+                    openModels("Installed")
+                }
+            })
+        }
+    }
+
     private fun SheetBuilder.modelRow(m: ModelInfo, current: String?, why: String?) {
         val state = when {
             m.file == current -> "In use"
@@ -1417,7 +1775,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openThemes() {
-        showSheet(this, palette, "Theme") {
+        showSheet(this, palette, "Theme", { openMenu() }) {
             for (t in Themes.all) {
                 row(t.name, null, if (t.id == palette.id) "Selected" else null, swatch = t.accent, onClick = { setTheme(t) })
             }
@@ -1446,7 +1804,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openModes() {
         val current = prefs.getString("mode", null) ?: "dark"
-        showSheet(this, palette, "Mode") {
+        showSheet(this, palette, "Mode", { openMenu() }) {
             note("Each theme comes in a dark and a light form. The light form keeps the theme's accent colour on sand and ink.")
             section("Choose")
             for ((id, name) in listOf("dark" to "Dark", "light" to "Light", "system" to "As the phone")) {
@@ -1459,7 +1817,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openOrbDiagnostics() {
-        showSheet(this, palette, "Orb diagnostics") {
+        showSheet(this, palette, "Orb diagnostics", { openMenu() }) {
             note("Graphics: " + orb.info)
             note("Look: " + orb.look + ", state: " + orb.state.js)
             note("Camera: " + (if (face.running) "on, seeing " + faceCount + (if (faceCount == 1) " face" else " faces") else "off"))
@@ -1472,7 +1830,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openLooks() {
-        showSheet(this, palette, "Orb look") {
+        showSheet(this, palette, "Orb look", { openMenu() }) {
             row("Orb", "A 3D sphere with rings of light", if (orb.look != "humanoid") "Selected" else null, onClick = { setLook("classic") })
             row("Humanoid", "A glowing figure that turns and nods", if (orb.look == "humanoid") "Selected" else null, onClick = { setLook("humanoid") })
         }
@@ -1491,7 +1849,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openOrbColours() {
-        showSheet(this, palette, "Orb colour") {
+        showSheet(this, palette, "Orb colour", { openMenu() }) {
             for ((name, value) in ORB_COLOURS) {
                 val shown = if (value == "theme") palette.accent else Color.parseColor(value)
                 row(name, null, if (value == orbColourSetting()) "Selected" else null, swatch = shown, onClick = {
@@ -1518,7 +1876,7 @@ class MainActivity : ComponentActivity() {
     /** The voices installed on the phone for its language, best first: tapping one selects it and says a sentence in it. */
     private fun openVoices() {
         val choices = voice.choices()
-        showSheet(this, palette, "Voice") {
+        showSheet(this, palette, "Voice", { openMenu() }) {
             note("These are the voices installed on this phone. The ones marked very high or high quality sound the most natural. For the best sound install the full voice data: phone Settings, then System, Languages and input, Text-to-speech, and the settings of Google's speech services.")
             section("Pick one")
             row("Automatic", "The best installed voice for your language", if (prefs.getString("tts_voice", null) == null) "Selected" else null, keepOpen = true, onClick = {
@@ -1548,7 +1906,7 @@ class MainActivity : ComponentActivity() {
 
     /** The natural voice: download it once, switch it on or off, pick who speaks. */
     private fun openNatural() {
-        showSheet(this, palette, "Natural voice") {
+        showSheet(this, palette, "Natural voice", { openMenu() }) {
             note("A neural voice (Kokoro) that sounds much more like a person than the phone's own voice. It comes with the app and runs on this phone, so what it says is never sent away and no download is needed.")
             if (neuralBusy) {
                 note("Downloading now. The progress is shown at the top of the chat.")
@@ -1611,6 +1969,7 @@ class MainActivity : ComponentActivity() {
     private fun startNeuralDownload() {
         if (neuralBusy) return
         neuralBusy = true
+        syncScreen()
         progress.progress = 0
         progress.visibility = View.VISIBLE
         setStatus("Downloading the natural voice ...")
@@ -1626,6 +1985,7 @@ class MainActivity : ComponentActivity() {
             )
             runOnUiThread {
                 neuralBusy = false
+                syncScreen()
                 progress.visibility = View.GONE
                 if (problem == null) {
                     setStatus("The natural voice is installed.")
@@ -1646,7 +2006,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openPitches() {
         val current = prefs.getFloat("pitch", 1f)
-        showSheet(this, palette, "Voice pitch") {
+        showSheet(this, palette, "Voice pitch", { openMenu() }) {
             section("How high")
             for (v in listOf(0.88f, 1.0f, 1.12f)) {
                 row(pitchName(v), null, if (pitchName(v) == pitchName(current)) "Selected" else null, keepOpen = true, onClick = {
@@ -1660,7 +2020,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openSpeeds() {
         val rate = prefs.getFloat("rate", 1f)
-        showSheet(this, palette, "Voice speed") {
+        showSheet(this, palette, "Voice speed", { openMenu() }) {
             for (r in listOf(0.8f, 1.0f, 1.25f, 1.5f)) {
                 row(rateName(r), null, if (rateName(r) == rateName(rate)) "Selected" else null, onClick = {
                     prefs.edit().putFloat("rate", r).apply()
@@ -1671,16 +2031,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun clearChat() {
-        history.clear()
-        list.removeAllViews()
-        saveChat()
-        addBubble("Cleared. What shall we talk about?", false)
-        if (orbFull) caption.text = ""
-    }
-
     private fun openAbout() {
-        showSheet(this, palette, "About Scorpion") {
+        showSheet(this, palette, "About Scorpion", { openMenu() }) {
             note("The model runs on this phone with llama.cpp. Chats are kept only in this app, and the internet is used only to download a model you choose. Tap the orb to talk to it.")
             note("The orb and the humanoid are from Scorpion for desktop: the orb by Sagar Tamang (MIT licence), drawn with three.js (MIT licence).")
             note("Type: DM Serif Display, IBM Plex Sans and IBM Plex Mono (SIL Open Font Licence; the licences are in the app's fonts folder).")
@@ -1789,7 +2141,7 @@ class MainActivity : ComponentActivity() {
                     setStatus(problem)
                     intro?.failed(problem)
                     updateButtons()
-                    if (Brain.loadedPath == null && downloading == null) offerRecommended()
+                    if (Brain.loadedPath == null && downloading == null && !isDestroyed) offerRecommended()
                 }
             },
         )
@@ -1833,8 +2185,11 @@ class MainActivity : ComponentActivity() {
         styleButton(sendBtn, true)
         for (i in 0 until list.childCount) {
             val v = list.getChildAt(i)
-            if (v is TextView) styleBubble(v, v.tag == "mine")
+            if (v !is TextView) continue
+            written[v]?.let { setAnswer(v, it) } // (its code and quotes have colours of the theme too)
+            styleBubble(v, v.tag == "mine")
         }
+        if (actions != null && !generating) showActions(history.lastOrNull()?.takeIf { it.first == "assistant" }?.second ?: "")
         val light = (Color.red(p.bg) * 299 + Color.green(p.bg) * 587 + Color.blue(p.bg) * 114) / 1000 > 140
         if (Build.VERSION.SDK_INT >= 30) {
             val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
@@ -1881,6 +2236,10 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        // One for the whole app, not one for each screen: the model must never be loaded and asked at the same time.
+        private val worker = Executors.newSingleThreadExecutor()
+        private var firstStart = true // until the first model is loaded after the app was started (not after the screen was made anew)
+
         private const val REQ_MIC = 1
         private const val REQ_PICK = 2
         private const val REQ_WAKE = 3

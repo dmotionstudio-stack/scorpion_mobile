@@ -44,6 +44,7 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
     /** How loud it is (0 to 1): the voice level while listening, the beat while speaking. */
     var level: Float = 0f
         set(value) {
+            if (field == value) return
             field = value
             push()
         }
@@ -95,6 +96,10 @@ class OrbWeb(context: Context, private val onTap: () -> Unit) : FrameLayout(cont
                 }
             }
         }
+        // A screen reader gets one button here, not the inside of a web page.
+        web.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        contentDescription = "Talk to Scorpion"
+        setOnClickListener { onTap() }
         addView(web, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         web.loadUrl(URL)
     }
