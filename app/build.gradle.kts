@@ -85,4 +85,7 @@ dependencies {
 
     // Google Play Asset Delivery: reads the built-in model that Google Play downloads after the install (Google Play build).
     implementation("com.google.android.play:asset-delivery:2.3.0")
+
+    // The tests of the spoken text (gradle testDebugUnitTest).
+    testImplementation("junit:junit:4.13.2")
 }

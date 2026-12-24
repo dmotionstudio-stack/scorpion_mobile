@@ -1,6 +1,9 @@
 package tech.scorpionai.phone
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.SystemClock
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.SharedPreferences
@@ -102,15 +105,31 @@ class MainActivity : ComponentActivity() {
     private val ticker = Handler(Looper.getMainLooper())
     private val beat = object : Runnable {
         override fun run() {
-            // While it speaks the orb beats (the phone gives no level for its own voice); while listening the level comes from the microphone.
+            // While listening the level comes from the microphone, while speaking from the voice itself (the phone's voice gives a beat for each
+            // word, which fades here). A phone voice that tells nothing at all gets a steady beat, so the orb never stands still while it talks.
+            val now = SystemClock.uptimeMillis()
             when (orb.state) {
-                OrbState.SPEAKING -> orb.level = (0.4 + 0.35 * Math.sin(System.currentTimeMillis() / 90.0) + 0.15 * Math.random()).toFloat().coerceIn(0f, 1f)
+                OrbState.SPEAKING ->
+                    if (now - maxOf(speechLevelAt, speakingSince) > 1500) {
+                        setLevel((0.4 + 0.35 * Math.sin(now / 90.0) + 0.15 * Math.random()).toFloat().coerceIn(0f, 1f))
+                    } else if (now - speechLevelAt > 90 && orb.level > 0f) {
+                        setLevel(if (orb.level < 0.03f) 0f else orb.level * 0.72f)
+                    }
                 OrbState.LISTENING -> {}
-                else -> if (orb.level != 0f) orb.level = 0f
+                else -> if (orb.level != 0f) setLevel(0f)
             }
             ticker.postDelayed(this, 70)
         }
     }
+    private var speechLevelAt = 0L // when its own voice last told how loud it is
+    private var speakingSince = 0L
+
+    /** How loud it is now: moves the orb and the bars together. */
+    private fun setLevel(v: Float) {
+        orb.level = v
+        activity.level = v
+    }
+
     private var downloading: ModelInfo? = null
     @Volatile
     private var cancelDownload = false
@@ -148,7 +167,13 @@ class MainActivity : ComponentActivity() {
                 updateTalkButtons()
                 refreshOrb()
             },
-            onLevel = { v -> if (orb.state == OrbState.LISTENING) orb.level = v },
+            onLevel = { v -> if (orb.state == OrbState.LISTENING) setLevel(v) },
+            onSpeechLevel = { v ->
+                if (orb.state == OrbState.SPEAKING) {
+                    speechLevelAt = SystemClock.uptimeMillis()
+                    setLevel(v)
+                }
+            },
             onProblem = { msg ->
                 toast(msg)
                 if (conversing) endConversation("Conversation ended.")
@@ -176,8 +201,13 @@ class MainActivity : ComponentActivity() {
         // The natural voice runs in a process of its own: when that one fails, only the voice is lost, and the phone's own voice takes over.
         neural.onCrash = {
             if (prefs.getBoolean("neural", true)) {
-                prefs.edit().putBoolean("neural", false).apply()
-                toast("The natural voice stopped working, so the phone's own voice is used now. You can try the natural voice again in the menu.")
+                // Once can be bad luck (the phone was out of memory, say): it is started again. Twice in a row, and it stays off.
+                if (naturalCrashes++ == 0) {
+                    ticker.postDelayed({ if (prefs.getBoolean("neural", true) && !isDestroyed) setNeural(true) }, 3000)
+                } else {
+                    prefs.edit().putBoolean("neural", false).apply()
+                    toast("The natural voice stopped working, so the phone's own voice is used now. You can try the natural voice again in the menu.")
+                }
             }
         }
         neural.speakerId = prefs.getInt("neural_speaker", 3)
@@ -185,17 +215,12 @@ class MainActivity : ComponentActivity() {
         voice.neural = neural
         // The natural voice comes inside the app: unpack it on the first start (a few seconds, in the background), then use it unless it was switched off.
         if (prefs.getBoolean("neural", true)) {
+            naturalStarting = true
             Thread {
                 val problem = if (neural.installed()) null else if (neural.bundled()) neural.extractBundled() else "missing"
                 runOnUiThread {
-                    if (problem == null) {
-                        neural.load { ok ->
-                            if (!ok) {
-                                prefs.edit().putBoolean("neural", false).apply()
-                                toast("The natural voice could not start, so the phone's voice is used.")
-                            }
-                        }
-                    }
+                    naturalStarting = false
+                    if (problem == null && prefs.getBoolean("neural", true) && !isDestroyed) setNeural(true) else voice.voiceReady()
                 }
             }.start()
         }
@@ -225,7 +250,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
-        if (conversing) endConversation("Conversation ended.")
+        if (conversing) endConversation("Conversation ended.") else if (listening) voice.cancelListening()
         applyWake() // the microphone is let go of at once when the app is left
         applyFace() // and so is the camera
         orb.pause()
@@ -302,8 +327,7 @@ class MainActivity : ComponentActivity() {
         orbHolder.addView(orb, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         // Bars while it listens or speaks, dots while it thinks and writes: so it is clear at a glance what it is doing.
         activity = ActivityBars(this)
-        activity.color = palette.accent
-        orbHolder.addView(activity, FrameLayout.LayoutParams(dp(120), dp(36), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(20) })
+        orbHolder.addView(activity, FrameLayout.LayoutParams(dp(150), dp(60), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
         caption = TextView(this)
         caption.typeface = Fonts.display
         val tablet = resources.configuration.smallestScreenWidthDp >= 600
@@ -434,12 +458,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshOrb() {
+        val before = orb.state
         orb.state = when {
             listening -> OrbState.LISTENING
             speaking -> OrbState.SPEAKING
             generating || modelLoading -> OrbState.THINKING
             else -> OrbState.IDLE
         }
+        if (orb.state == OrbState.SPEAKING && before != OrbState.SPEAKING) speakingSince = SystemClock.uptimeMillis()
         activity.state = orb.state
         syncWake()
     }
@@ -606,19 +632,15 @@ class MainActivity : ComponentActivity() {
         return true
     }
 
+    /** Runs [block] once the natural voice is ready, when it is on its way; after eight seconds it is not waited for (the phone's voice speaks then). */
+    private fun whenNatural(tries: Int = 40, block: () -> Unit) {
+        if (tries > 0 && (naturalStarting || neural.loading)) ticker.postDelayed({ whenNatural(tries - 1, block) }, 200) else block()
+    }
+
     /** The spoken hello when the app opens. */
     private fun introduce() {
         val how = if (prefs.getBoolean("wake", false)) "Say hey Scorpion whenever you need me." else "Tap the orb and talk to me."
-        voice.afterReady {
-            speaking = true
-            refreshOrb()
-            voice.startStream {
-                speaking = false
-                refreshOrb()
-            }
-            voice.enqueue("Hello, I'm Scorpion. I run privately on this phone. $how")
-            voice.closeStream()
-        }
+        whenNatural { if (!generating && !listening && !speaking) sayAloud("Hello, I'm Scorpion. I run privately on this phone. $how") }
     }
 
     private fun updateButtons() {
@@ -726,6 +748,8 @@ class MainActivity : ComponentActivity() {
         orbHolder.layoutParams = if (on) LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f) else LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(170))
         root.setBackgroundColor(if (on) 0xFF05070D.toInt() else palette.bg)
         immersive(on)
+        // Below the menu bar and the Type and Menu buttons in the orb screen; at the top of the small orb otherwise.
+        activity.layoutParams = (activity.layoutParams as FrameLayout.LayoutParams).apply { topMargin = dp(if (on) 88 else 6) }
         if (on) {
             caption.text = history.lastOrNull { it.first == "assistant" }?.second ?: ""
             controlsShown = false
@@ -804,7 +828,16 @@ class MainActivity : ComponentActivity() {
 
     /** A tap on the orb talks to it, or stops it (listening, speaking, or still thinking). */
     private fun onOrbTap() {
-        if (generating) Brain.stop() else micClicked()
+        if (!generating) {
+            micClicked()
+            return
+        }
+        // The answer is stopped, written and spoken; in a conversation it listens for the next thing then.
+        speakAloud = false
+        voice.stopSpeaking()
+        speaking = false
+        Brain.stop()
+        refreshOrb()
     }
 
     /** Full screen: the status bar and the navigation bar go away (a swipe from the edge brings them back for a moment). */
@@ -821,6 +854,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun speakChunk(chunk: String) {
+        if (!speakAloud) return // it was stopped a moment ago
         speaking = true
         refreshOrb()
         voice.enqueue(chunk)
@@ -934,7 +968,9 @@ class MainActivity : ComponentActivity() {
     private fun endConversation(message: String) {
         if (!conversing) return
         conversing = false
-        voice.stopListening()
+        speakAloud = false // the rest of an answer still being written is not read out
+        speakNext = false
+        voice.cancelListening()
         voice.stopSpeaking()
         speaking = false
         updateTalkButtons()
@@ -986,7 +1022,7 @@ class MainActivity : ComponentActivity() {
                 toast("Without the microphone I can't listen for you.")
             }
         } else if (requestCode == REQ_MIC && allowed) {
-            voice.listen()
+            startConversation()
         } else if (requestCode == REQ_MIC) {
             toast("Without the microphone I can't hear you, but typing works.")
         }
@@ -1227,7 +1263,14 @@ class MainActivity : ComponentActivity() {
             section("Help")
             row("Voice and camera check", "Shows why the microphone or the camera may not be working", null, onClick = { openChecks() })
             row("Last crash", "Why the app closed the last times (send this if it closes by itself)", null, onClick = {
-                AlertDialog.Builder(this@MainActivity).setTitle("Last crash").setMessage(CrashLog.report(this@MainActivity)).setPositiveButton("OK", null).show()
+                val report = CrashLog.report(this@MainActivity)
+                AlertDialog.Builder(this@MainActivity).setTitle("Last crash").setMessage(report)
+                    .setPositiveButton("OK", null)
+                    .setNeutralButton("Copy") { _, _ ->
+                        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Scorpion report", report))
+                        toast("Copied")
+                    }
+                    .show()
             })
             row("Orb diagnostics", "What the graphics report: useful if the orb looks wrong", null, onClick = { openOrbDiagnostics() })
             row("About Scorpion", "Version " + versionName(), null, onClick = { openAbout() })
@@ -1521,9 +1564,8 @@ class MainActivity : ComponentActivity() {
                 for (s in NEURAL_SPEAKERS) {
                     row(s.name, s.note, if (neural.speakerId == s.id) "Selected" else null, keepOpen = true, onClick = {
                         neural.speakerId = s.id
-                        prefs.edit().putInt("neural_speaker", s.id).putBoolean("neural", true).apply()
-                        setNeural(true)
-                        voice.sample()
+                        prefs.edit().putInt("neural_speaker", s.id).apply()
+                        setNeural(true) { voice.sample() }
                     })
                 }
                 section("Storage")
@@ -1536,11 +1578,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun setNeural(on: Boolean) {
+    private var naturalStarting = false // true while the natural voice is being unpacked
+    private var naturalCrashes = 0
+
+    /** Switches the natural voice on or off; [then] runs once it is ready (or turned out not to work). */
+    private fun setNeural(on: Boolean, then: () -> Unit = {}) {
         prefs.edit().putBoolean("neural", on).apply()
         if (on) {
+            val crashes = naturalCrashes
             neural.load { ok ->
-                if (!ok) {
+                voice.voiceReady()
+                then()
+                if (!ok && crashes == naturalCrashes && naturalCrashes == 0) {
                     prefs.edit().putBoolean("neural", false).apply()
                     toast("The natural voice could not start, so the phone's voice is used.")
                 }
@@ -1580,9 +1629,7 @@ class MainActivity : ComponentActivity() {
                 progress.visibility = View.GONE
                 if (problem == null) {
                     setStatus("The natural voice is installed.")
-                    prefs.edit().putBoolean("neural", true).apply()
-                    setNeural(true)
-                    voice.sample()
+                    setNeural(true) { voice.sample() }
                 } else {
                     setStatus(problem)
                     toast(problem)
@@ -1778,6 +1825,7 @@ class MainActivity : ComponentActivity() {
         box.setStroke(dp(1), (p.sub and 0x00FFFFFF) or 0x66000000)
         input.background = box
         styleButton(micFab, true)
+        activity.color = p.accent
         progress.progressTintList = ColorStateList.valueOf(p.accent)
         orb.setBackgroundColor(0xFF05070D.toInt()) // the orb is drawn with light: it always sits on a dark panel
         styleButton(menuBtn, false)

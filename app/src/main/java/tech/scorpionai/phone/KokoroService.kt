@@ -1,7 +1,6 @@
 package tech.scorpionai.phone
 
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -12,13 +11,15 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import android.os.Process
+import com.k2fsa.sherpa.onnx.GenerationConfig
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
+import java.io.File
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.LinkedBlockingQueue
+import kotlin.math.sqrt
 
 /** What the app and the voice process say to each other (see [NeuralVoice] for the app's side). */
 object VoiceMsg {
@@ -26,6 +27,7 @@ object VoiceMsg {
     const val SPEAK = 2 // arg1 the piece's number, data "text", "speaker", "speed"
     const val STOP = 3
     const val RELEASE = 4
+    const val LEVEL = 10 // arg1 how loud it is right now, 0 to 1000 (while it speaks)
     const val LOADED = 11 // arg1 1 when the model is ready
     const val DONE = 12 // arg1 the piece's number: it has been heard to the end
 }
@@ -61,43 +63,76 @@ class KokoroService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        engine = VoiceEngine(this)
+        CrashLog.install(this, "voice")
+        engine = VoiceEngine { level -> reply(VoiceMsg.LEVEL, (level * 1000).toInt()) }
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
     override fun onDestroy() {
-        engine.release()
-        // This process holds only the voice: it ends with it, so its memory (about 200 MB) is given back at once.
-        Process.killProcess(Process.myPid())
+        engine.release() // gives the model's memory back; the empty process is ended by the phone when it wants to
+        super.onDestroy()
     }
 }
 
-/** The voice engine itself: makes the sound of a piece of text and plays it, in the voice process. */
-class VoiceEngine(private val context: Context) {
+/**
+ * What the engine calls with each part of the sound as it is made; 1 to go on, 0 to stop.
+ *
+ * This has to be a class of its own, never a lambda: the engine's native code looks for a method "invoke" that takes a FloatArray and gives an
+ * Integer. Kotlin 2 makes no such method for a lambda, so the lookup failed and the app was closed, at the first word of every spoken answer.
+ */
+private class SoundCallback(private val use: (FloatArray) -> Boolean) : (FloatArray) -> Int {
+    // (Nothing may be thrown back into the native code either.)
+    override fun invoke(samples: FloatArray): Int = try {
+        if (use(samples)) 1 else 0
+    } catch (_: Throwable) {
+        0
+    }
+}
+
+/**
+ * The voice engine itself, in the voice process. One thread makes the sound and another plays it, so the next sentence is made while this one is
+ * heard. [onLevel] gets how loud it is at this moment (0 to 1), about twenty-five times a second while it speaks.
+ */
+class VoiceEngine(private val onLevel: (Float) -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    private val maker = Executors.newSingleThreadExecutor()
     private var tts: OfflineTts? = null
-    private var track: AudioTrack? = null
-    private val written = AtomicLong(0)
-    private val waiting = ArrayDeque<Pair<Long, () -> Unit>>() // the frame at which a piece ends, and what to do then (on the main thread)
+    private var dir = ""
+    private var american: Pronouncer? = null
+    private var british: Pronouncer? = null
+
+    /** A part of the sound, or (with no samples) the end of a piece. */
+    private class Part(val epoch: Int, val samples: FloatArray?, val done: (() -> Unit)?)
+
+    private val parts = LinkedBlockingQueue<Part>()
 
     @Volatile
     private var epoch = 0
 
+    @Volatile
+    private var closed = false
+
+    init {
+        Thread({ play() }, "voice-player").start()
+    }
+
     /** Gets the model ready (a few seconds, off the main thread); [done] gets whether it worked, on the main thread. */
-    fun load(dir: String, done: (Boolean) -> Unit) {
-        Thread {
+    fun load(folder: String, done: (Boolean) -> Unit) {
+        maker.execute {
             val ok = try {
                 if (tts == null) {
+                    dir = folder
                     val kokoro = OfflineTtsKokoroModelConfig(
                         model = "$dir/model.int8.onnx",
                         voices = "$dir/voices.bin",
                         tokens = "$dir/tokens.txt",
-                        lexicon = "$dir/lexicon-us-en.txt,$dir/lexicon-gb-en.txt",
+                        lexicon = "$dir/lexicon-us-en.txt",
                         lang = "eng",
                     )
-                    tts = OfflineTts(null, OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 3, debug = false, provider = "cpu")))
+                    val t = OfflineTts(null, OfflineTtsConfig(model = OfflineTtsModelConfig(kokoro = kokoro, numThreads = 3, debug = false, provider = "cpu")))
+                    american = Pronouncer(File(dir, "lexicon-us-en.txt"), false)
+                    tts = t
                 }
                 true
             } catch (_: Throwable) {
@@ -105,143 +140,192 @@ class VoiceEngine(private val context: Context) {
                 false
             }
             handler.post { done(ok) }
-        }.start()
-    }
-
-    @Synchronized
-    private fun ensureTrack(rate: Int): AudioTrack {
-        track?.let { return it }
-        val format = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-            .setSampleRate(rate)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-            .build()
-        val attributes = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANT)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-            .build()
-        val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        // Room for several seconds of sound: the next piece can be made while this one plays.
-        val t = AudioTrack.Builder()
-            .setAudioAttributes(attributes)
-            .setAudioFormat(format)
-            .setBufferSizeInBytes(maxOf(minimum, rate * 4 * 6))
-            .setTransferMode(AudioTrack.MODE_STREAM)
-            .build()
-        t.play()
-        written.set(0)
-        track = t
-        return t
-    }
-
-    /** Writes sound without ever waiting inside the audio system (a wait there, with the track stopped from another thread, could crash): it gives up when [mine] is no longer the current speech. */
-    private fun write(samples: FloatArray, mine: Int) {
-        var offset = 0
-        while (offset < samples.size && mine == epoch) {
-            val t = synchronized(this) { track } ?: return
-            val n = try {
-                t.write(samples, offset, samples.size - offset, AudioTrack.WRITE_NON_BLOCKING)
-            } catch (_: Exception) {
-                return
-            }
-            if (n < 0) return
-            if (n == 0) {
-                try {
-                    Thread.sleep(8)
-                } catch (_: InterruptedException) {
-                    return
-                }
-            } else {
-                offset += n
-                written.addAndGet(n.toLong())
-            }
         }
     }
 
-    private var inFlight = 0 // pieces given to speak() whose sound is not all written yet (main thread)
+    /** The list of sounds that goes with the speaker: Kokoro's voices from number 20 are British. */
+    private fun pronouncer(speakerId: Int): Pronouncer? {
+        if (speakerId < 20) return american
+        return british ?: try {
+            Pronouncer(File(dir, "lexicon-gb-en.txt"), true).also { british = it }
+        } catch (_: Exception) {
+            american
+        }
+    }
 
     /** Says [text]; [done] runs (on the main thread) when it has been heard to the end. */
     fun speak(text: String, speakerId: Int, pace: Float, done: () -> Unit) {
         val mine = epoch
-        inFlight++
-        worker.execute {
+        maker.execute {
             val t = tts
-            if (t == null || mine != epoch) {
-                handler.post { inFlight-- }
-                return@execute
+            val p = pronouncer(speakerId)
+            if (t != null && p != null && mine == epoch) {
+                try {
+                    val use = SoundCallback { samples ->
+                        if (mine == epoch) parts.put(Part(mine, samples, null))
+                        mine == epoch
+                    }
+                    for (sounds in p.sounds(SpeechText.forNatural(text))) {
+                        if (mine != epoch) break
+                        val config = GenerationConfig(sid = speakerId, speed = pace, phonemeCodepoints = arrayOf(IntArray(sounds.length) { sounds[it].code }))
+                        t.generateWithConfigAndCallback("", config, use)
+                    }
+                    // A short breath after each piece.
+                    if (mine == epoch) parts.put(Part(mine, FloatArray(t.sampleRate() / 8), null))
+                } catch (_: Throwable) { /* this piece is skipped */ }
             }
+            parts.put(Part(mine, null, done))
+        }
+    }
+
+    // ---- playing (all on one thread: nothing else ever touches the track, so it can never be let go of while it is being written to)
+
+    private var track: AudioTrack? = null
+    private var written = 0L // frames given to the track since it was opened
+    private val loudness = ArrayList<Float>() // of each [HOP] frames written
+    private val ends = ArrayDeque<Pair<Long, () -> Unit>>() // the frame at which a piece ends, and what to do then
+    private var playing = -1 // the epoch of what the track holds
+    private var lastHead = -1L
+    private var headMovedAt = 0L
+
+    private fun play() {
+        while (!closed) {
             try {
-                ensureTrack(t.sampleRate())
-                t.generateWithCallback(text, speakerId, pace) { samples ->
-                    if (mine != epoch) {
-                        0
+                if (track != null && playing != epoch) closeTrack() // it was told to stop
+                // With nothing to play there is nothing to do either: wait for the next part. While something plays, look at it now and then.
+                val part = if (track == null) parts.take() else parts.poll(if (ends.isEmpty()) 40 else 20, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (part != null && part.epoch == epoch) {
+                    if (part.samples != null) {
+                        write(part.samples, part.epoch)
                     } else {
-                        write(samples, mine)
-                        if (mine == epoch) 1 else 0
+                        val done = part.done
+                        if (done != null) if (track == null) handler.post(done) else ends.addLast(written to done)
+                        // A track only starts (or starts again) once its buffer is full: without this, a short last word was never heard.
+                        if (parts.isEmpty()) track?.let { write(FloatArray(it.bufferSizeInFrames), part.epoch, silent = true) }
                     }
                 }
-                // A short breath after each piece.
-                if (mine == epoch) write(FloatArray(t.sampleRate() / 8), mine)
-            } catch (_: Throwable) { /* this piece is skipped */ }
-            val end = written.get()
-            handler.post {
-                inFlight--
-                if (mine == epoch) {
-                    waiting.addLast(end to done)
-                    poll()
-                }
+                watch()
+            } catch (_: InterruptedException) {
+                break
+            } catch (_: Throwable) {
+                val waiting = ends.toList()
+                closeTrack()
+                waiting.forEach { handler.post(it.second) }
+            }
+        }
+        closeTrack()
+    }
+
+    private fun open(): AudioTrack {
+        track?.let { return it }
+        val rate = tts?.sampleRate() ?: 24000
+        val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+            .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_FLOAT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+            // A fifth of a second: what is made ahead waits in [parts], not in here, so speech starts and stops at once.
+            .setBufferSizeInBytes(maxOf(minimum, rate * 4 / 5))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        t.play()
+        written = 0
+        lastHead = -1
+        loudness.clear()
+        track = t
+        playing = epoch
+        return t
+    }
+
+    /** Writes sound without ever waiting inside the audio system: it gives up as soon as [mine] is no longer the current speech. */
+    private fun write(samples: FloatArray, mine: Int, silent: Boolean = false) {
+        if (mine != epoch) return
+        val t = open()
+        if (!silent) measure(samples)
+        var offset = 0
+        var stuckSince = 0L
+        while (offset < samples.size && mine == epoch && !closed) {
+            val n = t.write(samples, offset, samples.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+            if (n < 0) throw IllegalStateException("the sound system answered $n")
+            if (n == 0) {
+                val now = System.nanoTime() / 1_000_000
+                if (stuckSince == 0L) stuckSince = now
+                if (now - stuckSince > 3000) throw IllegalStateException("the sound system does not play")
+                watch()
+                Thread.sleep(8)
+            } else {
+                stuckSince = 0
+                offset += n
+                written += n
             }
         }
     }
 
-    private val pollRunnable = object : Runnable {
-        override fun run() {
-            val head = (synchronized(this@VoiceEngine) { track })?.playbackHeadPosition?.toLong() ?: Long.MAX_VALUE
-            while (waiting.isNotEmpty() && head >= waiting.first().first) waiting.removeFirst().second()
-            if (waiting.isNotEmpty()) handler.postDelayed(this, 40) else handler.postDelayed({ releaseIfIdle() }, 4000)
+    private fun measure(samples: FloatArray) {
+        while (loudness.size.toLong() * HOP < written) loudness.add(0f)
+        var i = 0
+        while (i < samples.size) {
+            val end = minOf(i + HOP, samples.size)
+            var sum = 0f
+            for (k in i until end) sum += samples[k] * samples[k]
+            loudness.add((sqrt(sum / (end - i)) * 6f).coerceIn(0f, 1f)) // speech is about 0.1 on average
+            i = end
         }
     }
 
-    private fun poll() {
-        handler.removeCallbacks(pollRunnable)
-        handler.post(pollRunnable)
+    private var lastLevelAt = 0L
+
+    /** Tells how loud the sound being heard is, and which pieces have been heard to the end. */
+    private fun watch() {
+        val t = track ?: return
+        val now = System.nanoTime() / 1_000_000
+        val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        if (head != lastHead) {
+            lastHead = head
+            headMovedAt = now
+        }
+        // (A track that does not move for three seconds, though there is sound to play, is not waited for: the conversation goes on.)
+        val stuck = now - headMovedAt > 3000
+        while (ends.isNotEmpty() && (head >= ends.first().first || stuck)) handler.post(ends.removeFirst().second)
+        if (now - lastLevelAt >= 40) {
+            lastLevelAt = now
+            onLevel(loudness.getOrElse((head / HOP).toInt()) { 0f })
+        }
+        // Quiet for a while: the phone's sound system is let go of.
+        if (ends.isEmpty() && parts.isEmpty() && head >= written - t.bufferSizeInFrames && now - headMovedAt > 1500) closeTrack()
     }
 
-    private fun releaseIfIdle() {
-        // The track is let go of on the worker thread, after any sound being written: never while it is being written to.
-        if (waiting.isEmpty() && inFlight == 0) worker.execute { closeTrack() }
-    }
-
-    @Synchronized
     private fun closeTrack() {
         try {
-            track?.stop()
+            track?.pause()
+            track?.flush()
             track?.release()
         } catch (_: Exception) { /* already closed */ }
+        if (track != null) onLevel(0f)
         track = null
-        written.set(0)
+        ends.clear()
+        loudness.clear()
+        written = 0
     }
 
     /** Stops speaking at once and forgets what was waiting to be said. */
     fun stop() {
         epoch++
-        waiting.clear()
-        handler.removeCallbacks(pollRunnable)
-        synchronized(this) {
-            try {
-                track?.pause()
-                track?.flush()
-            } catch (_: Exception) { /* nothing was playing */ }
-        }
-        worker.execute { closeTrack() }
+        parts.clear()
+        parts.put(Part(-1, null, null)) // wakes the player, so it is quiet now and not at the next word
     }
 
     /** Lets go of the model (the files stay). */
     fun release() {
         stop()
-        worker.execute {
+        closed = true
+        maker.execute {
             tts?.free()
             tts = null
         }
+        maker.shutdown()
+    }
+
+    private companion object {
+        const val HOP = 600 // frames: a fortieth of a second
     }
 }

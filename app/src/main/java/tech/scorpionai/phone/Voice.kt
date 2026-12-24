@@ -24,6 +24,7 @@ class Voice(
     private val onLevel: (Float) -> Unit,
     private val onProblem: (String) -> Unit,
     private val onSilence: () -> Unit = {},
+    private val onSpeechLevel: (Float) -> Unit = {}, // how loud its own voice is (0 to 1), while it speaks
 ) {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
@@ -40,10 +41,13 @@ class Voice(
     private var whenIdle: (() -> Unit)? = null
     private val whenReady = ArrayList<() -> Unit>()
 
-    /** Runs [block] once the phone's voice is ready (at once if it already is). */
+    /** Runs [block] once there is a voice to speak with (at once if there already is). */
     fun afterReady(block: () -> Unit) {
-        if (ttsReady) block() else whenReady.add(block)
+        if (canSpeak) block() else whenReady.add(block)
     }
+
+    /** Whether what the phone's voice reports is about the answer being said now. */
+    private fun current(utteranceId: String?) = utteranceId?.startsWith("scorpion-$stream-") == true
 
     init {
         tts = TextToSpeech(activity) { status ->
@@ -57,19 +61,20 @@ class Voice(
                     override fun onStart(utteranceId: String?) {}
 
                     override fun onDone(utteranceId: String?) {
-                        if (utteranceId?.startsWith("scorpion-gap") == true) return // a pause between two pieces
-                        activity.runOnUiThread { pieceEnded() }
+                        activity.runOnUiThread { if (current(utteranceId)) pieceEnded() } // (not for a pause, or an answer that was stopped)
+                    }
+
+                    // The phone's voice does not say how loud it is, but it does say when each word starts: a beat for each.
+                    override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                        activity.runOnUiThread { if (current(utteranceId)) onSpeechLevel((0.55f + (end - start) * 0.05f).coerceAtMost(1f)) }
                     }
 
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
-                        if (utteranceId?.startsWith("scorpion-gap") == true) return
-                        activity.runOnUiThread { pieceEnded() }
+                        activity.runOnUiThread { if (current(utteranceId)) pieceEnded() }
                     }
                 })
-                val waiting = whenReady.toList()
-                whenReady.clear()
-                for (block in waiting) block()
+                voiceReady()
             }
         }
     }
@@ -135,54 +140,113 @@ class Voice(
         }
     }
 
-    /**
-     * Makes written text read like speech: no marks of formatting or pictures, links and short forms said in words, a spaced dash or a bracket as a
-     * small pause.
-     */
-    private fun humanize(raw: String): String {
-        var s = raw
-        s = s.replace(Regex("https?://\\S+"), "a link")
-        s = s.replace(Regex("[\\p{So}\\p{Cn}\\u200d\\ufe0f]"), " ")
-        s = s.replace(Regex("[*_#`>|~^]"), " ")
-        s = s.replace("e.g.", "for example").replace("i.e.", "that is").replace("vs.", "versus").replace("etc.", "and so on")
-        s = s.replace("&", " and ").replace("%", " percent")
-        s = s.replace(Regex("\\(([^)]{0,60})\\)"), ", $1,")
-        s = s.replace(Regex("\\s[-\\u2013\\u2014]\\s"), ", ")
-        s = s.replace(Regex("\\s+"), " ").replace(" ,", ",").replace(",,", ",").trim()
-        return s
-    }
-
     /** The natural (neural) voice, when it is downloaded and switched on: it speaks in place of the phone's voice. */
     var neural: NeuralVoice? = null
+        set(value) {
+            field = value
+            value?.onLevel = { level -> onSpeechLevel(level) }
+        }
 
-    private fun neuralOn(): NeuralVoice? = neural?.takeIf { it.ready }
+    /** Whether anything can be said now: by the natural voice or by the phone's. */
+    val canSpeak: Boolean get() = ttsReady || neural?.ready == true
+
+    // An answer is said by one voice at a time, in order. The natural voice speaks English only, so an answer in another language goes to the phone's
+    // voice; and when the natural voice breaks down in the middle, the phone's voice says the rest. What cannot be said yet waits in [held].
+    private class Piece(val text: String, val natural: Boolean)
+
+    private val held = ArrayDeque<Piece>()
+    private var naturalNow = false // which voice the pieces being said are with
+    private var stream = 0 // counts the answers: what an earlier one still reports is not listened to
+    private val soFar = StringBuilder() // the answer up to here, to tell its language by
+    private var spokenLanguage: String? = null // what the phone's voice is set to, when that is not its usual language
 
     /** Starts a spoken answer; pieces are added with [enqueue] and the answer is ended with [closeStream]. */
     fun startStream(idle: () -> Unit) {
-        neural?.stop()
-        tts?.stop()
-        pending = 0
+        quiet()
         streamClosed = false
         whenIdle = idle
     }
 
+    private fun quiet() {
+        stream++
+        neural?.stop()
+        tts?.stop()
+        held.clear()
+        soFar.clear()
+        pending = 0
+        onSpeechLevel(0f)
+    }
+
     fun enqueue(text: String) {
-        val words0 = humanize(text).take(3500)
-        val n = neuralOn()
-        if (n != null) {
-            if (words0.isEmpty()) return
-            pending++
-            n.speak(words0) { pieceEnded() }
+        val words = SpeechText.humanize(text).take(3500)
+        if (words.none { it.isLetterOrDigit() }) return
+        if (soFar.length < 600) soFar.append(words).append(' ')
+        val language = SpeechText.language(soFar.toString())
+        held.addLast(Piece(words, neural?.ready == true && (language == null || language == "en")))
+        next(language)
+    }
+
+    private fun next(language: String? = SpeechText.language(soFar.toString())) {
+        while (held.isNotEmpty()) {
+            val piece = held.first()
+            val natural = piece.natural && neural?.ready == true
+            if (pending > 0 && natural != naturalNow) return // the other voice finishes first
+            held.removeFirst()
+            naturalNow = natural
+            if (natural) sayNatural(piece) else sayPhone(piece.text, language)
+        }
+    }
+
+    private fun sayNatural(piece: Piece) {
+        val mine = stream
+        pending++
+        neural?.speak(piece.text) { said ->
+            if (mine == stream) {
+                // Not said, because the voice broke down: it goes back in line for the phone's voice (they are told in order, so they stay in order).
+                if (!said) held.add(held.indexOfFirst { it.natural }.let { if (it < 0) held.size else it }, Piece(piece.text, false))
+                pieceEnded()
+            }
+        }
+    }
+
+    private fun sayPhone(words: String, language: String?) {
+        val t = tts
+        if (t == null || !ttsReady) return
+        speakLanguage(t, language)
+        pending++
+        if (t.speak(words, TextToSpeech.QUEUE_ADD, null, "scorpion-$stream-${counter++}") != TextToSpeech.SUCCESS) {
+            pending--
             return
         }
-        val t = tts
-        val words = words0
-        if (t == null || !ttsReady || words.isEmpty()) return
-        pending++
-        t.speak(words, TextToSpeech.QUEUE_ADD, null, "scorpion-${counter++}")
         // A short breath after each piece, longer after a full stop: speech that runs sentences together sounds like a machine.
         val gap = if (words.endsWith(".") || words.endsWith("!") || words.endsWith("?")) 260L else 140L
         t.playSilentUtterance(gap, TextToSpeech.QUEUE_ADD, "scorpion-gap-${counter++}")
+    }
+
+    /** Sets the phone's voice to the language of the answer, when it has that one; Haitian Creole is read by the French voice when there is no other. */
+    private fun speakLanguage(t: TextToSpeech, language: String?) {
+        val wanted = language?.takeIf { it != Locale.getDefault().language && it != "other" }
+        if (wanted == spokenLanguage) return
+        spokenLanguage = wanted
+        if (wanted == null) {
+            t.language = Locale.getDefault()
+            applyVoice()
+            return
+        }
+        for (l in if (wanted == "ht") listOf("ht", "fr") else listOf(wanted)) {
+            try {
+                if (t.setLanguage(Locale.forLanguageTag(l)) >= TextToSpeech.LANG_AVAILABLE) return
+            } catch (_: Exception) { /* try the next one */ }
+        }
+        t.language = Locale.getDefault()
+        applyVoice()
+    }
+
+    /** A voice (the phone's or the natural one) has just become ready: whoever waited for one can speak now. */
+    fun voiceReady() {
+        val waiting = whenReady.toList()
+        whenReady.clear()
+        for (block in waiting) block()
     }
 
     fun closeStream() {
@@ -192,11 +256,13 @@ class Voice(
 
     private fun pieceEnded() {
         if (pending > 0) pending--
+        next()
         maybeIdle()
     }
 
     private fun maybeIdle() {
-        if (streamClosed && pending <= 0) {
+        if (streamClosed && pending <= 0 && held.isEmpty()) {
+            onSpeechLevel(0f)
             val cb = whenIdle
             whenIdle = null
             cb?.invoke()
@@ -204,9 +270,7 @@ class Voice(
     }
 
     fun stopSpeaking() {
-        neural?.stop()
-        tts?.stop()
-        pending = 0
+        quiet()
         streamClosed = true
         whenIdle = null
     }
@@ -227,6 +291,7 @@ class Voice(
             return
         }
         recognizer?.destroy()
+        val mine = ++session
         // The phone's own recognizer when it has one (the sound stays on the phone); otherwise its usual service.
         val device = if (standardOnly) null else onDeviceRecognizer(activity)
         usingOnDevice = device != null
@@ -236,13 +301,14 @@ class Voice(
             override fun onReadyForSpeech(params: Bundle?) {}
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {
-                onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) // the voice level moves the orb
+                if (mine == session) onLevel(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) // the voice level moves the orb
             }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {}
             override fun onEvent(eventType: Int, params: Bundle?) {}
 
             override fun onError(error: Int) {
+                if (mine != session) return
                 // "Busy" (8) and "client" (5) come when a recognizer was only just let go of (the wake word listener, for one): wait a
                 // moment and try again, instead of reporting it.
                 // 11 (the speech service was disconnected: it restarted or crashed), 12 and 13 (the language is not there), 14 and 15 (it cannot
@@ -261,14 +327,16 @@ class Voice(
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (mine != session) return
                 val s = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                 if (!s.isNullOrBlank()) onPartial(s)
             }
 
             override fun onResults(results: Bundle?) {
+                if (mine != session) return
                 onListening(false)
                 val s = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!s.isNullOrBlank()) onHeard(s)
+                if (!s.isNullOrBlank()) onHeard(s) else onSilence()
             }
         })
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -280,9 +348,21 @@ class Voice(
         r.startListening(intent)
     }
 
+    private var session = 0 // counts the times it listened: what an earlier one still reports is not listened to
+
+    /** Stops listening and takes what was said until now. */
     fun stopListening() {
         handler.removeCallbacksAndMessages(null)
         recognizer?.stopListening()
+        onListening(false)
+    }
+
+    /** Stops listening and forgets what was said: the microphone is let go of at once. */
+    fun cancelListening() {
+        session++
+        handler.removeCallbacksAndMessages(null)
+        recognizer?.destroy()
+        recognizer = null
         onListening(false)
     }
 

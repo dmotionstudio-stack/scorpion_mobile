@@ -61,6 +61,7 @@ private class CountingStream(source: InputStream) : FilterInputStream(source) {
  */
 class NeuralVoice(private val context: Context) {
     private val dir get() = File(context.filesDir, "neural/kokoro")
+
     @Volatile
     var ready = false
         private set
@@ -146,71 +147,96 @@ class NeuralVoice(private val context: Context) {
 
     // ---- the voice engine runs in a process of its own (KokoroService, ":voice"): what it does here is only send it messages
 
-    private val pending = HashMap<Int, () -> Unit>() // pieces being said: what to do when each has been heard to the end
+    private val pending = LinkedHashMap<Int, (Boolean) -> Unit>() // pieces being said, in order: told whether each was said
     private var nextId = 1
-    private var loadDone: ((Boolean) -> Unit)? = null
-    private var service: Messenger? = null
-    private var binding = false
-    private val queued = ArrayList<Message>()
+    private val loadDone = ArrayList<(Boolean) -> Unit>()
+    private var link: Link? = null
 
     /** Called (on the main thread) when the voice process ended by itself, which is a crash in the engine: the app goes on without it. */
     var onCrash: (() -> Unit)? = null
 
-    private val inbox = Messenger(object : Handler(Looper.getMainLooper()) {
-        override fun handleMessage(m: Message) {
-            when (m.what) {
-                VoiceMsg.LOADED -> {
-                    ready = m.arg1 == 1
-                    val d = loadDone
-                    loadDone = null
-                    d?.invoke(ready)
-                }
-                VoiceMsg.DONE -> pending.remove(m.arg1)?.invoke()
-            }
-        }
-    })
+    /** How loud the voice is at this moment (0 to 1), while it speaks. */
+    var onLevel: ((Float) -> Unit)? = null
 
-    private val connection = object : ServiceConnection {
+    /** One connection to one voice process. What an earlier one still has to say is not listened to. */
+    private inner class Link : ServiceConnection {
+        private var service: Messenger? = null
+        private val queued = ArrayList<Message>()
+        private val inbox = Messenger(object : Handler(Looper.getMainLooper()) {
+            override fun handleMessage(m: Message) {
+                if (link !== this@Link) return
+                when (m.what) {
+                    VoiceMsg.LOADED -> {
+                        ready = m.arg1 == 1
+                        val waiting = loadDone.toList()
+                        loadDone.clear()
+                        if (!ready) close()
+                        waiting.forEach { it(ready) }
+                    }
+                    VoiceMsg.DONE -> pending.remove(m.arg1)?.invoke(true)
+                    VoiceMsg.LEVEL -> if (pending.isNotEmpty()) onLevel?.invoke(m.arg1 / 1000f)
+                }
+            }
+        })
+
+        fun post(m: Message) {
+            m.replyTo = inbox
+            val s = service
+            if (s == null) queued.add(m) else send(s, m)
+        }
+
+        private fun send(s: Messenger, m: Message) {
+            try {
+                s.send(m)
+            } catch (_: Exception) { /* the process just ended: onServiceDisconnected follows */ }
+        }
+
+        fun forgetSpeech() {
+            queued.removeAll { it.what == VoiceMsg.SPEAK }
+            if (service != null) post(Message.obtain(null, VoiceMsg.STOP))
+        }
+
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            service = Messenger(binder)
-            binding = false
-            for (m in queued) send(m)
+            if (link !== this) return
+            val s = Messenger(binder)
+            service = s
+            for (m in queued) send(s, m)
             queued.clear()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            // The voice process died. Whatever was being said is counted as said (so the conversation goes on), and the engine is not started again by itself.
-            service = null
-            binding = false
-            ready = false
-            queued.clear()
-            try {
-                context.unbindService(this)
-            } catch (_: Exception) { /* not bound */ }
-            val callbacks = pending.values.toList()
-            pending.clear()
-            val d = loadDone
-            loadDone = null
-            callbacks.forEach { it() }
-            d?.invoke(false)
-            onCrash?.invoke()
+            if (link === this) lost(true)
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            if (link === this) lost(true)
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            if (link === this) lost(false)
         }
     }
 
-    private fun send(m: Message) {
+    /** The connection is given up; the voice process ends by itself when nothing is connected to it. */
+    private fun close() {
+        val old = link ?: return
+        link = null
+        ready = false
         try {
-            service?.send(m)
-        } catch (_: Exception) { /* the process just ended: onServiceDisconnected follows */ }
+            context.unbindService(old)
+        } catch (_: Exception) { /* not bound */ }
     }
 
-    private fun post(m: Message) {
-        m.replyTo = inbox
-        if (service != null) {
-            send(m)
-        } else {
-            queued.add(m)
-            if (!binding) binding = context.bindService(Intent(context, KokoroService::class.java), connection, Context.BIND_AUTO_CREATE)
-        }
+    /** The voice is gone: whoever waits for it is told, so that what was not said yet can be said by the phone's own voice. */
+    private fun lost(crashed: Boolean) {
+        close()
+        val pieces = pending.values.toList()
+        pending.clear()
+        val waiting = loadDone.toList()
+        loadDone.clear()
+        waiting.forEach { it(false) }
+        pieces.forEach { it(false) }
+        if (crashed) onCrash?.invoke()
     }
 
     /** Gets the model ready (a few seconds, in the voice process); [done] gets whether it worked, on the main thread. */
@@ -219,15 +245,32 @@ class NeuralVoice(private val context: Context) {
             done(true)
             return
         }
-        loadDone = done
-        post(Message.obtain(null, VoiceMsg.LOAD).apply { data = Bundle().apply { putString("dir", dir.absolutePath) } })
+        loadDone.add(done)
+        if (link != null) return // it is being loaded already
+        val fresh = Link()
+        link = fresh
+        fresh.post(Message.obtain(null, VoiceMsg.LOAD).apply { data = Bundle().apply { putString("dir", dir.absolutePath) } })
+        val started = try {
+            context.bindService(Intent(context, KokoroService::class.java), fresh, Context.BIND_AUTO_CREATE)
+        } catch (_: Exception) {
+            false
+        }
+        if (!started) lost(false)
     }
 
-    /** Says [text]; [done] runs (on the main thread) when it has been heard to the end. */
-    fun speak(text: String, done: () -> Unit) {
+    /** Whether it is being got ready now. */
+    val loading: Boolean get() = link != null && !ready
+
+    /** Says [text]; [done] runs (on the main thread) with true when it has been heard to the end, or false when the voice broke down before that. */
+    fun speak(text: String, done: (Boolean) -> Unit) {
+        val l = link
+        if (l == null) {
+            done(false)
+            return
+        }
         val id = nextId++
         pending[id] = done
-        post(Message.obtain(null, VoiceMsg.SPEAK, id, 0).apply {
+        l.post(Message.obtain(null, VoiceMsg.SPEAK, id, 0).apply {
             data = Bundle().apply {
                 putString("text", text)
                 putInt("speaker", speakerId)
@@ -239,24 +282,14 @@ class NeuralVoice(private val context: Context) {
     /** Stops speaking at once and forgets what was waiting to be said. */
     fun stop() {
         pending.clear()
-        queued.removeAll { it.what == VoiceMsg.SPEAK }
-        if (service != null) post(Message.obtain(null, VoiceMsg.STOP))
+        link?.forgetSpeech()
     }
 
     /** Lets go of the model and ends the voice process (the files stay). */
     fun release() {
-        pending.clear()
-        queued.clear()
-        loadDone = null
-        ready = false
-        if (service != null) {
-            send(Message.obtain(null, VoiceMsg.RELEASE))
-            try {
-                context.unbindService(connection)
-            } catch (_: Exception) { /* not bound */ }
-            service = null
-            binding = false
-        }
+        stop()
+        close()
+        loadDone.clear()
     }
 
     /** Deletes the downloaded model. */
