@@ -10,6 +10,8 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -40,8 +42,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.LocalDateTime
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -89,6 +93,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var input: EditText
     private lateinit var sendBtn: Button
     private lateinit var micBtn: Button
+    private lateinit var addBtn: Button
     private lateinit var progress: ProgressBar
 
     private lateinit var chats: ChatStore
@@ -98,6 +103,16 @@ class MainActivity : ComponentActivity() {
     private val written = HashMap<TextView, String>() // what each answer on the screen says, with the marks the model wrote
     private var actions: LinearLayout? = null // Copy, Share and so on, under the last answer
     private var cutOff = false // the last answer stopped because it reached the longest length
+
+    private var photo: ByteArray? = null // the photo the questions are about, until it is taken away
+    private var photoFrom = 0 // where in the conversation the questions about it begin
+    private var doc: Document? = null // the document this conversation is about
+    private var reading = false // while a document or a photo is being opened
+    private lateinit var attached: TextView // says what is attached; a tap takes it away
+    private lateinit var photoStore: ModelStore
+    private var readFrom = -1 // where the conversation the model has in its memory begins, and which one that is (see Prompt.pick)
+    private var readChat = 0L
+    private var clockUntil = 0L // the phone's clock is being asked for a timer or an alarm: the app is paused for a moment
 
     private var generating = false
     private var modelLoading = false
@@ -143,12 +158,17 @@ class MainActivity : ComponentActivity() {
     @Volatile
     private var cancelDownload = false
 
-    /** What the model is told first: who it is, the day and the time (it cannot know them otherwise), and what the person wants it to keep in mind. */
+    /**
+     * What the model is told first: who it is, the day (it cannot know that otherwise), and what the person wants it to keep in mind. The same all
+     * day long: the model has this in its memory, and reads everything again when a word of it changes. (So the time is not in here: see buildMessages.)
+     */
     private fun systemPrompt(): String {
         val about = prefs.getString("about", "").orEmpty().trim()
         return "You are Scorpion, a helpful AI assistant that runs privately on this phone. Be clear and concise, and answer in the language the person writes in." +
-            " Today is " + SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH).format(Date()) + ", and the time is " + SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date()) + "." +
-            (if (about.isEmpty()) "" else "\n\nThe person you talk with wrote this about themselves and how you should answer:\n$about")
+            " Today is " + SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH).format(Date()) + "." +
+            " You cannot set timers, alarms or reminders or do anything else on the phone, so never say that you did; the person can say \"set a timer for 10 minutes\" or \"set an alarm for 7 am\", and the app does it." +
+            (if (about.isEmpty()) "" else "\n\nThe person you talk with wrote this about themselves and how you should answer:\n$about") +
+            (doc?.whole?.let { "\n\nThe person opened the document \"" + doc?.name + "\". Answer questions about it only from this text, and say so when the answer is not in it:\n\n$it" } ?: "")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -156,13 +176,16 @@ class MainActivity : ComponentActivity() {
         CrashLog.install(this)
         Fonts.load(this)
         store = ModelStore(this)
+        photoStore = ModelStore(this, "photomodels")
         prefs = getSharedPreferences("scorpion", MODE_PRIVATE)
         palette = Themes.resolve(prefs.getString("theme", null), prefs.getString("mode", null), isSystemDark())
         phone = phoneInfo(this)
         volumeControlStream = AudioManager.STREAM_MUSIC // the volume keys are for its voice, also while it is quiet
         chats = ChatStore(File(filesDir, "chats"))
         chats.takeOver(File(filesDir, "chat.json"))
+        chats.tidy()
         chat = chats.all().firstOrNull() ?: chats.fresh()
+        doc = chats.loadDocument(chat.id)
         buildUi()
         voice = Voice(
             this,
@@ -265,7 +288,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
-        if (conversing) endConversation("Conversation ended.") else if (listening) voice.cancelListening()
+        if (SystemClock.uptimeMillis() < clockUntil) {
+            // It is only the phone's clock taking a timer: the conversation goes on, unless the app really was left.
+            ticker.postDelayed({ if (!resumed && conversing) endConversation("Conversation ended.") }, 3000)
+        } else if (conversing) endConversation("Conversation ended.") else if (listening) voice.cancelListening()
         applyWake() // the microphone is let go of at once when the app is left
         applyFace() // and so is the camera
         orb.pause()
@@ -298,6 +324,15 @@ class MainActivity : ComponentActivity() {
 
     /** Text that was shared with the app, or selected in another one: it goes into the text box, to be sent (or not) by the person. */
     private fun takeShared(intent: Intent?): Boolean {
+        if (intent?.action == Intent.ACTION_SEND) {
+            @Suppress("DEPRECATION")
+            val file = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (file != null && file.scheme == "content") { // (never a path: another app could name one of this app's own files)
+                if (conversing) endConversation("Conversation ended.")
+                if (intent.type.orEmpty().startsWith("image/")) attachPhoto(file) else attachDocument(file)
+                return true
+            }
+        }
         val text = when (intent?.action) {
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
             Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
@@ -326,6 +361,7 @@ class MainActivity : ComponentActivity() {
         voice.close()
         unlock.close()
         Brain.stop()
+        Photo.stop()
         orb.destroy()
         super.onDestroy()
     }
@@ -444,9 +480,28 @@ class MainActivity : ComponentActivity() {
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         bar = LinearLayout(this)
-        bar.orientation = LinearLayout.HORIZONTAL
-        bar.gravity = Gravity.CENTER_VERTICAL
+        bar.orientation = LinearLayout.VERTICAL
         bar.setPadding(dp(8), dp(4), dp(8), dp(8))
+        attached = TextView(this)
+        attached.typeface = Fonts.mono
+        attached.textSize = 12f
+        attached.minHeight = dp(48)
+        attached.maxLines = 2
+        attached.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+        attached.gravity = Gravity.CENTER_VERTICAL
+        attached.setPadding(dp(6), 0, dp(6), 0)
+        attached.visibility = View.GONE
+        attached.setOnClickListener { detach() }
+        bar.addView(attached)
+        val line = LinearLayout(this)
+        line.orientation = LinearLayout.HORIZONTAL
+        line.gravity = Gravity.CENTER_VERTICAL
+        bar.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        addBtn = Button(this)
+        addBtn.text = "+"
+        addBtn.contentDescription = "Add a photo or a document"
+        addBtn.setOnClickListener { openAdd() }
+        line.addView(addBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) })
         input = EditText(this)
         input.hint = "Ask anything"
         input.typeface = Fonts.body
@@ -454,17 +509,17 @@ class MainActivity : ComponentActivity() {
         input.setPadding(dp(14), dp(12), dp(14), dp(12))
         input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         input.maxLines = 4
-        bar.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        line.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         micBtn = Button(this)
         micBtn.text = "Talk"
         micBtn.setOnClickListener { micClicked() }
-        bar.addView(micBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+        line.addView(micBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
         sendBtn = Button(this)
         sendBtn.text = "Send"
         sendBtn.setOnClickListener {
             if (generating) stopAnswer() else send(input.text.toString())
         }
-        bar.addView(sendBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
+        line.addView(sendBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) })
         root.addView(bar)
 
         frame = FrameLayout(this)
@@ -731,26 +786,96 @@ class MainActivity : ComponentActivity() {
     private fun send(raw: String) {
         val text = raw.trim()
         if (text.isEmpty()) return
-        if (generating || modelLoading) {
-            toast(if (generating) "Still answering: press Stop first." else "The model is still loading. One moment.")
+        if (generating) {
+            toast("Still answering: press Stop first.")
             return
         }
-        if (Brain.loadedPath == null) {
+        // Sums, dates, timers and alarms: done by the app itself, at once and exactly, also with no model.
+        val order = android.text.format.DateFormat.getDateFormatOrder(this)
+        Tools.answer(text, LocalDateTime.now(), android.text.format.DateFormat.is24HourFormat(this), order.isNotEmpty() && order[0] == 'd')?.let {
+            useTool(text, it)
+            return
+        }
+        if (modelLoading || reading) {
+            toast(if (reading) "Still opening the file. One moment." else "The model is still loading. One moment.")
+            return
+        }
+        if (photo != null) {
+            if (photoModel() == null) {
+                offerPhotoModel()
+                return
+            }
+        } else if (Brain.loadedPath == null) {
             toast("Choose or download a model first: Menu, then Model.")
             return
         }
         input.setText("")
+        ask(if (photo != null) PHOTO_MARK + text else text)
+        answer()
+    }
+
+    /** Puts what the person said in the conversation. */
+    private fun ask(text: String) {
         if (history.isEmpty()) list.removeAllViews() // the greeting
+        removeActions()
         history.add(Pair("user", text))
         addBubble(text, true)
         chat.changed = System.currentTimeMillis()
         chats.save(chat)
-        answer()
+    }
+
+    /** Something the app does by itself: the answer is there at once, and is said aloud like any other. */
+    private fun useTool(question: String, r: Tools.Result) {
+        input.setText("")
+        voice.stopSpeaking()
+        ask(question)
+        val said = if (toClock(r)) r.text else "This phone has no clock app that takes timers and alarms from other apps."
+        cutOff = false
+        history.add(Pair("assistant", said))
+        chats.save(chat)
+        addBubble(said, false)
+        if (orbFull) setCaption(said)
+        showActions(said)
+        scrollDown()
+        speakAloud = conversing || (speakNext && prefs.getBoolean("voice", true))
+        speakNext = false
+        if (speakAloud) {
+            voice.startStream {
+                speaking = false
+                refreshOrb()
+                resumeConversation()
+            }
+            speakChunk(said)
+            voice.closeStream()
+        }
+    }
+
+    /** Hands a timer or an alarm to the phone's own clock, which also rings when this app is closed. False when there is none. */
+    private fun toClock(r: Tools.Result): Boolean {
+        val i = when (r) {
+            is Tools.Say -> return true
+            is Tools.Show -> Intent(if (r.alarms) AlarmClock.ACTION_SHOW_ALARMS else AlarmClock.ACTION_SHOW_TIMERS)
+            is Tools.Timer -> Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, r.seconds).putExtra(AlarmClock.EXTRA_MESSAGE, r.label ?: "Scorpion").putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+            is Tools.Alarm -> Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, r.hour).putExtra(AlarmClock.EXTRA_MINUTES, r.minute).putExtra(AlarmClock.EXTRA_MESSAGE, "Scorpion").putExtra(AlarmClock.EXTRA_SKIP_UI, true).also { a ->
+                // (The clock counts the days from Sunday, 1, to Saturday, 7.)
+                if (r.days.isNotEmpty()) a.putExtra(AlarmClock.EXTRA_DAYS, ArrayList(r.days.map { it.value % 7 + 1 }))
+            }
+        }
+        return try {
+            if (r !is Tools.Show) clockUntil = SystemClock.uptimeMillis() + 2500
+            startActivity(i)
+            true
+        } catch (_: Exception) { // no such app, or it does not let others ask
+            clockUntil = 0
+            false
+        }
     }
 
     /** Lets the model answer the last thing that was said. */
     private fun answer() {
-        val path = Brain.loadedPath ?: return
+        val shot = photo
+        val eyes = if (shot == null) null else photoModel() ?: return
+        if (eyes == null && Brain.loadedPath == null) return
         if (generating || modelLoading || history.lastOrNull()?.first != "user") return
         voice.stopSpeaking()
         speaking = false
@@ -770,18 +895,29 @@ class MainActivity : ComponentActivity() {
             refreshOrb()
             resumeConversation()
         }
-        val messages = buildMessages(path)
+        val (messages, source) = if (eyes == null) buildMessages() else Pair(emptyList(), null)
+        val question = history.last().second.removePrefix(PHOTO_MARK)
+        // The last questions about the same photo, so that "and what colour is it?" is understood.
+        val earlier = if (eyes == null) emptyList() else history.subList(photoFrom.coerceAtMost(history.size - 1), history.size - 1).toList().chunked(2)
+            .filter { it.size == 2 && it[0].first == "user" && it[0].second.startsWith(PHOTO_MARK) && it[1].first == "assistant" }.takeLast(2).map { Pair(it[0].second.removePrefix(PHOTO_MARK), it[1].second) }
         val written = StringBuilder()
         val started = System.currentTimeMillis()
         var firstAt = 0L
         var pieces = 0
         var lastShown = 0L
-        setStatus("Thinking ...")
+        setStatus(if (source != null) "Reading the parts of the document that fit ..." else if (eyes == null) "Thinking ..." else "Looking at the photo: this can take a minute ...")
         Brain.ready()
+        Photo.ready()
         worker.execute {
-            Brain.reply(
-                messages,
-                emit = { piece ->
+            val reply: ((String) -> Unit, (String?) -> Unit) -> Unit = { emit, finish ->
+                if (eyes == null || shot == null) Brain.reply(messages, emit, finish) else {
+                    // The chat model makes room for the one that can see (it comes back when the photo is taken away).
+                    Brain.unload()
+                    if (Photo.load(eyes, photoStore)) Photo.reply(eyes, Photo.sized(shot, question), earlier, question, emit, finish) else finish("the model for photos could not be loaded. Close other apps and try again.")
+                }
+            }
+            reply(
+                { piece ->
                     written.append(piece)
                     if (pieces++ == 0) firstAt = System.currentTimeMillis()
                     if (speakAloud) {
@@ -806,16 +942,19 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                finish = { problem ->
-                    val finalText = Brain.clean(written.toString()).trimEnd()
+                { problem ->
+                    val raw = written.toString()
+                    val finalText = Brain.clean(raw).trimEnd()
+                    val kept = if (source == null || finalText.isEmpty()) finalText else finalText + "\n\n*" + source + "*"
+                    if (eyes == null) Brain.remember(kept, raw)
                     val seconds = (System.currentTimeMillis() - started) / 1000.0
-                    val summary = if (pieces > 0) "Answered in %.0f s (%d tokens, %.1f per second)".format(seconds, pieces, pieces / seconds.coerceAtLeast(0.001)) else null
+                    val summary = if (pieces > 0) "Answered in %.0f s: began after %.1f s, then %.1f tokens per second".format(seconds, (firstAt - started) / 1000.0, pieces * 1000.0 / (System.currentTimeMillis() - firstAt).coerceAtLeast(1)) else null
                     val rest = if (speakAloud) nextSpeech(Markdown.withoutCode(finalText), true) else null
                     runOnUiThread {
                         if (rest != null) speakChunk(rest)
                         if (speakAloud) voice.closeStream()
                         cutOff = pieces >= Prompt.ANSWER * 0.95
-                        finishReply(mine, view, finalText, problem)
+                        finishReply(mine, view, kept, problem)
                         if (summary != null) setStatus(summary)
                     }
                 },
@@ -848,6 +987,7 @@ class MainActivity : ComponentActivity() {
         voice.stopSpeaking()
         speaking = false
         Brain.stop()
+        Photo.stop()
         refreshOrb()
     }
 
@@ -916,6 +1056,15 @@ class MainActivity : ComponentActivity() {
     /** Asks for another answer to the same question. */
     private fun retry() {
         if (generating || modelLoading) return
+        val asked = history.lastOrNull { it.first == "user" }?.second ?: return
+        if (asked.startsWith(PHOTO_MARK) != (photo != null)) {
+            toast(if (photo == null) "Add the photo again first (+), then ask." else "Take the photo away first: that question was not about it.")
+            return
+        }
+        if (photo == null && Brain.loadedPath == null) {
+            toast("Choose or download a model first: Menu, then Model.")
+            return
+        }
         if (history.lastOrNull()?.first == "assistant") history.removeAt(history.size - 1)
         showChat()
         answer()
@@ -940,9 +1089,9 @@ class MainActivity : ComponentActivity() {
                 addBubble("What shall we talk about?", false)
             } else {
                 prefs.edit().putBoolean("greeted", true).apply()
-                addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. I come with a light model, so we can talk right away with no internet. For better answers, open Menu, then Model, and download a larger one when you have Wi-Fi.", false)
+                addBubble("Hi, I'm Scorpion. I run on this phone, so what we say stays here. " + (if (BuildConfig.STORE || store.hasBundled(builtIn())) "I come with a light model, so we can talk right away with no internet. For better answers, open Menu, then Model, and download a larger one when you have Wi-Fi." else "I need a model first: one download, and then I work with no internet.") + "\n\nWith + you can ask me about a photo or a document. I also do sums, dates, timers and alarms.", false)
             }
-            for (s in listOf("Explain how rainbows form", "Help me write a kind birthday message", "Give me an idea for dinner tonight")) addPrompt(s) { send(s) }
+            for (s in listOf("Explain how rainbows form", "Help me write a kind birthday message", "How many days until New Year?")) addPrompt(s) { send(s) }
         } else if (!generating) {
             showActions(history.last().let { if (it.first == "assistant") it.second else "" })
         }
@@ -968,8 +1117,215 @@ class MainActivity : ComponentActivity() {
     private fun openChat(c: Chat) {
         if (conversing) endConversation("Conversation ended.")
         if (generating) stopAnswer() else if (speaking) micClicked()
+        val hadPhoto = photo != null
+        photo = null
         chat = c
+        doc = chats.loadDocument(c.id)
+        showAttached()
         showChat()
+        if (hadPhoto) backToChatModel()
+        if (history.isNotEmpty() || doc != null) readAhead()
+    }
+
+    // ---------------------------------------------------------------- photos and documents
+
+    private fun openAdd() {
+        if (generating || reading) {
+            toast(if (generating) "Still answering: press Stop first." else "Still opening the file. One moment.")
+            return
+        }
+        showSheet(this, palette, "Ask about") {
+            row("Take a photo", "Something in front of you", null, onClick = { takePhoto() })
+            row("Choose a photo", "From this phone", null, onClick = { pick("image/*", REQ_PHOTO) })
+            row("Open a document", "PDF, Word (.docx) or text", null, onClick = { pick("*/*", REQ_DOCUMENT) })
+            note("They are looked at and read on this phone, and never sent away." + (if (photoModel() == null) " Photos need a model that can see: one download, which is offered the first time." else ""))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun pick(type: String, code: Int) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+        if (code == REQ_DOCUMENT) i.putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.oasis.opendocument.text", "text/*", "application/json", "application/xml"))
+        try { startActivityForResult(i, code) } catch (_: Exception) { toast("This phone has no app to choose a file with.") }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun takePhoto() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_SHOT_ALLOWED)
+            return
+        }
+        try {
+            val to = FileProvider.getUriForFile(this, "$packageName.files", Photo.shotFile(this).also { it.delete() })
+            startActivityForResult(Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, to).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION), REQ_SHOT)
+        } catch (_: Exception) {
+            toast("The camera could not be opened.")
+        }
+    }
+
+    private fun attachPhoto(uri: Uri) {
+        if (generating) stopAnswer()
+        reading = true
+        setStatus("Opening the photo ...")
+        Thread {
+            val got = Photo.open(this, uri)
+            Photo.shotFile(this).delete() // (a photo taken for this is not kept)
+            runOnUiThread {
+                reading = false
+                if (isDestroyed) return@runOnUiThread
+                if (got == null) {
+                    setStatus("")
+                    toast("That picture could not be opened.")
+                    return@runOnUiThread
+                }
+                photo = got
+                photoFrom = history.size
+                showAttached()
+                setStatus("Ask something about the photo")
+                if (photoModel() == null) offerPhotoModel() else startTyping()
+            }
+        }.start()
+    }
+
+    private fun attachDocument(uri: Uri) {
+        if (generating) stopAnswer()
+        val into = chat
+        reading = true
+        setStatus("Opening the document ...")
+        Thread {
+            var last = 0L
+            val got = Documents.read(this, uri) { n, all ->
+                val now = System.currentTimeMillis()
+                if (now - last > 250) {
+                    last = now
+                    runOnUiThread { setStatus("Reading page $n of $all ...") }
+                }
+            }
+            got.document?.pieces // (cut up here, not on the screen's thread)
+            got.document?.let { chats.saveDocument(into.id, it) }
+            runOnUiThread {
+                reading = false
+                if (isDestroyed) return@runOnUiThread
+                val d = got.document
+                if (d == null) {
+                    setStatus("")
+                    toast(got.problem ?: "That file could not be read.")
+                    return@runOnUiThread
+                }
+                if (into !== chat) return@runOnUiThread
+                val hadPhoto = photo != null
+                photo = null
+                doc = d
+                showAttached()
+                setStatus("Ask something about " + d.name)
+                if (got.cut) toast("It is very long: only the first part was read (about 700 pages).")
+                if (hadPhoto) backToChatModel()
+                readAhead()
+                startTyping()
+            }
+        }.start()
+    }
+
+    /** What the questions are about now, above the text box. */
+    private fun showAttached() {
+        val d = doc
+        val text = if (photo != null) "Photo" else if (d == null) null else d.name + (d.pages.last().first.let { if (it > 1) ", $it pages" else "" })
+        attached.visibility = if (text == null) View.GONE else View.VISIBLE
+        if (text != null) {
+            attached.text = "$text   \u2715"
+            attached.contentDescription = "$text. Tap to take it away"
+        }
+        input.hint = if (photo != null) "Ask about the photo" else if (d != null) "Ask about the document" else "Ask anything"
+    }
+
+    /** Takes the photo away, or the document. */
+    private fun detach() {
+        if (generating) {
+            toast("Still answering: press Stop first.")
+            return
+        }
+        if (photo != null) {
+            photo = null
+            showAttached()
+            backToChatModel()
+            return
+        }
+        chats.deleteDocument(chat.id)
+        doc = null
+        showAttached()
+        readAhead()
+    }
+
+    /** After questions about a photo: the chat model, which had made room, is loaded again. */
+    private fun backToChatModel() {
+        if (modelLoading) return
+        worker.execute {
+            Photo.release()
+            runOnUiThread { if (!isDestroyed && !modelLoading && photo == null && Brain.loadedPath == null) loadFirstModel() }
+        }
+    }
+
+    /** Lets the model read what comes before the next question already, while the person is still typing or thinking. */
+    private fun readAhead() {
+        if (generating || modelLoading || photo != null || Brain.loadedPath == null) return
+        val before = if (history.lastOrNull()?.first == "user") history.dropLast(1) else history.toList()
+        val system = systemPrompt()
+        val choice = Prompt.pick(before, system, prefs.getInt("recall", 2500), if (readChat == chat.id) readFrom else -1)
+        if (before.isNotEmpty()) {
+            readChat = chat.id
+            readFrom = choice.from
+        }
+        worker.execute { Brain.warm(listOf(Pair("system", system)) + choice.messages) }
+    }
+
+    private fun photoModel(): PhotoModel? {
+        val here = PHOTO_MODELS.filter { photoStore.isInstalled(it.brain) && photoStore.isInstalled(it.eyes) }
+        return here.firstOrNull { it.brain.file == prefs.getString("photomodel", null) } ?: here.lastOrNull()
+    }
+
+    private fun bestPhotoModel() = if (phone.ramGb >= 7.0) PHOTO_MODELS.last() else PHOTO_MODELS.first()
+
+    private fun offerPhotoModel() {
+        val m = bestPhotoModel()
+        AlertDialog.Builder(this).setTitle("A model that can see")
+            .setMessage("To answer questions about photos, Scorpion needs a second model. Download " + m.name + " (" + sizeText(m.bytes) + ") once, with Wi-Fi. After it, photos are looked at on this phone with no internet.")
+            .setPositiveButton("Download") { _, _ -> downloadPhotoModel(m) }
+            .setNeutralButton("Choose another") { _, _ -> openPhotoModels() }
+            .setNegativeButton("Not now", null)
+            .show()
+    }
+
+    private fun openPhotoModels() {
+        val now = photoModel()
+        showSheet(this, palette, "Photo models", { openMenu() }) {
+            note("These answer questions about a photo. They are separate from the model you chat with, and the two take turns in the phone's memory.")
+            for (m in PHOTO_MODELS) {
+                val here = photoStore.isInstalled(m.brain) && photoStore.isInstalled(m.eyes)
+                row(m.name, m.note + " - " + sizeText(m.bytes), if (m === now) "In use" else if (here) "Use" else "Download", onClick = {
+                    if (here) prefs.edit().putString("photomodel", m.brain.file).apply() else downloadPhotoModel(m)
+                })
+            }
+            val files = photoStore.installed() + if (downloading == null) photoStore.unfinished() else emptyList()
+            if (files.isNotEmpty() && !generating) {
+                section("Free up space")
+                row("Delete the photo models", sizeText(files.sumOf { it.length() }), null, onClick = {
+                    confirm("Delete the photo models?", "To ask about photos again they have to be downloaded again.", "Delete") {
+                        worker.execute {
+                            Photo.release()
+                            files.forEach { it.delete() }
+                        }
+                    }
+                })
+            }
+        }
+    }
+
+    private fun downloadPhotoModel(m: PhotoModel) {
+        startDownload(m.brain.copy(name = m.name, bytes = m.bytes), listOf(m.brain, m.eyes), photoStore) {
+            prefs.edit().putString("photomodel", m.brain.file).apply()
+            setStatus("Ready for photos: " + m.name)
+            intro?.finished("Ready for photos: " + m.name)
+        }
     }
 
     private fun openChats(back: (() -> Unit)? = { openMenu() }) {
@@ -1040,7 +1396,10 @@ class MainActivity : ComponentActivity() {
         around.setPadding(dp(20), dp(8), dp(20), 0)
         around.addView(box)
         AlertDialog.Builder(this).setTitle("About you").setMessage("Scorpion keeps this in mind in every chat. It stays on this phone.").setView(around)
-            .setPositiveButton("Save") { _, _ -> prefs.edit().putString("about", box.text.toString().trim()).apply() }
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putString("about", box.text.toString().trim()).apply()
+                readAhead()
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
@@ -1051,7 +1410,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openRecall() {
         showSheet(this, palette, "Memory", { openMenu() }) {
-            note("How much of the conversation the model reads again before each answer. More means that it remembers further back, and that you wait longer for an answer to begin.")
+            note("A model can keep only so much in mind. When a conversation gets too long for it, this much of its last part is kept, and the older part is forgotten. More means that it remembers further back, and that it reads for longer when it has to start over.")
             for ((n, name) in recalls) {
                 row(name, "About the last " + n / 5 / 100 * 100 + " words", if (name == recallName()) "Selected" else null, onClick = { prefs.edit().putInt("recall", n).apply() })
             }
@@ -1204,20 +1563,26 @@ class MainActivity : ComponentActivity() {
         return rest.substring(0, cut)
     }
 
-    /** The system prompt and as much of the conversation as fits the model's memory (newest first). */
-    private fun buildMessages(modelPath: String): List<Pair<String, String>> {
+    /** The system prompt and as much of the conversation as fits the model's memory; and where the answer comes from, when that is a part of a document. */
+    private fun buildMessages(): Pair<List<Pair<String, String>>, String?> {
         val system = systemPrompt()
-        // Every answer starts by reading the whole conversation again, so a long one makes each answer slower: only the recent part is kept.
-        val choice = Prompt.pick(history, system, prefs.getInt("recall", 2500))
+        val d = doc
+        val asked = history.last().second
+        val parts = if (d == null || d.whole != null) null else Passages.choose(d.pieces, asked, history.dropLast(1).lastOrNull { it.first == "user" }?.second.orEmpty())
+        val extra = if (parts == null) 0 else Prompt.tokens(parts.text) + 80
+        val choice = Prompt.pick(history, system, prefs.getInt("recall", 2500), if (readChat == chat.id) readFrom else -1, extra)
+        readChat = chat.id
+        readFrom = choice.from
         if (choice.shortened) toast("That is more than the model can read at once: the middle part is left out.")
         val picked = choice.messages.toMutableList()
-        // (The 2507 "Instruct" versions have no thinking phase, so they need no switch.)
-        // (Qwen3.5 models turn their thinking off differently: Brain.reply skips it.)
-        if (modelPath.contains("Qwen3", ignoreCase = true) && !modelPath.contains("Qwen3.5", ignoreCase = true) && !modelPath.contains("2507") && picked.isNotEmpty() && picked.last().first == "user") {
-            // Qwen3 can "think" for a long time first: on a phone, answer straight away.
-            picked[picked.size - 1] = Pair("user", picked.last().second + " /no_think")
+        var last = picked.last().second
+        if (parts != null && d != null) {
+            last = "Parts of the document \"" + d.name + "\":\n\n" + parts.text + "\n\n" + (if (parts.spread) "These are parts from all over a longer document. With them, answer this: " else "Answer this from the parts above, and say so when the answer is not in them: ") + last
+        } else if (TIMELY.containsMatchIn(asked)) {
+            last += " (It is now " + SimpleDateFormat("HH:mm", Locale.ENGLISH).format(Date()) + ".)"
         }
-        return listOf(Pair("system", system)) + picked
+        picked[picked.size - 1] = Pair("user", last)
+        return Pair(listOf(Pair("system", system)) + picked, if (parts == null || d == null) null else Passages.source(d.name, parts))
     }
 
     // ---------------------------------------------------------------- voice
@@ -1298,7 +1663,9 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         val allowed = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        if (requestCode == REQ_CAMERA) {
+        if (requestCode == REQ_SHOT_ALLOWED) {
+            if (allowed) takePhoto() else toast("Without the camera you can still choose a photo from this phone.")
+        } else if (requestCode == REQ_CAMERA) {
             if (allowed) setFace(true) else toast("Without the camera there is no face tracking.")
         } else if (requestCode == REQ_WAKE) {
             if (allowed) {
@@ -1359,6 +1726,7 @@ class MainActivity : ComponentActivity() {
         updateButtons()
         worker.execute {
             prefs.edit().putString("loading", file.absolutePath).commit() // written down first: see loadFirstModel
+            Photo.release() // (never both in the memory)
             val ok = try { Brain.load(file.absolutePath) } catch (_: Throwable) { false }
             prefs.edit().remove("loading").putInt("loadfails", 0).commit()
             runOnUiThread {
@@ -1378,6 +1746,7 @@ class MainActivity : ComponentActivity() {
                     intro?.failed("That model could not be loaded. Try a smaller one in the menu.")
                 }
                 updateButtons()
+                if (ok) readAhead()
             }
         }
     }
@@ -1399,13 +1768,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private var unlockDialog: AlertDialog? = null
-    private var unlockFor: ModelInfo? = null
+    private var unlockFor: (() -> Unit)? = null
 
     /** The first model (the one that used to be built in) is free; in the Google Play build the others need the one-time unlock. */
     private fun needsUnlock(m: ModelInfo): Boolean = BuildConfig.STORE && !m.bundled && !unlock.unlocked
 
-    private fun showUnlock(m: ModelInfo) {
-        unlockFor = m
+    private fun showUnlock(then: () -> Unit) {
+        unlockFor = then
         unlockDialog?.dismiss()
         unlockDialog = AlertDialog.Builder(this)
             .setTitle("Unlock every model")
@@ -1433,7 +1802,7 @@ class MainActivity : ComponentActivity() {
             if (unlock.unlocked) {
                 d.dismiss()
                 toast("Unlocked. Thank you!")
-                unlockFor?.let { startDownload(it) }
+                unlockFor?.invoke()
                 unlockFor = null
             } else {
                 d.setMessage(unlockText())
@@ -1444,13 +1813,13 @@ class MainActivity : ComponentActivity() {
 
     private fun confirmDownload(m: ModelInfo) {
         if (needsUnlock(m)) {
-            showUnlock(m)
+            showUnlock { startDownload(m) }
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Download ${m.name}?")
+            .setTitle("Download ${nameOf(m)}?")
             .setMessage(
-                "${sizeText(m.bytes)} from huggingface.co. Use Wi-Fi. This is the only time Scorpion uses the internet; after it, chats and answers stay on the phone." +
+                "${sizeText(m.bytes)} from huggingface.co. Use Wi-Fi. Scorpion uses the internet only to download; after it, chats and answers stay on the phone." +
                     (fitNote(m, phone)?.let { "\n\nOn this phone (${phone.summary}) it is $it." } ?: "") +
                     if (m.uncensored) "\n\nThis model has had its refusals removed: it will answer almost anything, including things you may find offensive, and it can be wrong or unsafe. You are responsible for how you use it." else "",
             )
@@ -1459,16 +1828,17 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    private fun startDownload(m: ModelInfo) {
+    /** Downloads the [files] of a model into [to], one after the other, and then does [then]: with a chat model, load it. */
+    private fun startDownload(m: ModelInfo, files: List<ModelInfo> = listOf(m), to: ModelStore = store, then: () -> Unit = { loadModel(store.fileFor(m)) }) {
         if (needsUnlock(m)) {
-            showUnlock(m)
+            showUnlock { startDownload(m, files, to, then) }
             return
         }
         if (downloading != null) {
             toast("A download is already running.")
             return
         }
-        downloading = m
+        downloading = m.copy(name = nameOf(m))
         syncScreen()
         cancelDownload = false
         progress.progress = 0
@@ -1478,9 +1848,18 @@ class MainActivity : ComponentActivity() {
         intro?.setStatus("Downloading " + m.name + " ...")
         intro?.setProgress(0f)
         Thread {
-            val problem = store.download(
-                m,
-                { done, total ->
+            val total = files.sumOf { it.bytes }
+            var before = 0L
+            var problem: String? = null
+            for (f in files) {
+                if (problem != null) break
+                val had = before
+                before += f.bytes
+                if (to.isInstalled(f)) continue
+                problem = to.download(
+                f,
+                { part, _ ->
+                    val done = had + part
                     runOnUiThread {
                         progress.progress = (done * 1000 / total).toInt()
                         setStatus("Downloading ${m.name}: ${(done * 100 / total)}%, ${sizeText(done)} of ${sizeText(total)}")
@@ -1495,14 +1874,15 @@ class MainActivity : ComponentActivity() {
                         intro?.setStatus("The connection dropped. Waiting to go on ...")
                     }
                 },
-            )
+                )
+            }
             runOnUiThread {
                 downloading = null
                 syncScreen()
                 if (isDestroyed) return@runOnUiThread
                 progress.visibility = View.GONE
                 if (problem == null) {
-                    loadModel(store.fileFor(m))
+                    then()
                 } else {
                     setStatus(problem)
                     intro?.failed(problem)
@@ -1522,8 +1902,16 @@ class MainActivity : ComponentActivity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        if (requestCode == REQ_SHOT) {
+            val f = Photo.shotFile(this)
+            if (f.length() > 0) attachPhoto(Uri.fromFile(f)) else toast("No photo came back from the camera.")
+            return
+        }
         val uri: Uri = data?.data ?: return
-        if (requestCode != REQ_PICK || resultCode != RESULT_OK) return
+        if (requestCode == REQ_PHOTO) attachPhoto(uri)
+        if (requestCode == REQ_DOCUMENT) attachDocument(uri)
+        if (requestCode != REQ_PICK) return
         setStatus("Copying the model file ...")
         progress.progress = 0
         progress.visibility = View.VISIBLE
@@ -1546,7 +1934,7 @@ class MainActivity : ComponentActivity() {
     private val menuScroll = SheetScroll()
 
     private fun openMenu() {
-        val model = Brain.loadedPath?.let { File(it).name.removeSuffix(".gguf") } ?: "none yet"
+        val model = (Brain.loadedPath ?: prefs.getString("model", null))?.let { File(it).name.removeSuffix(".gguf") } ?: "none yet"
         val look = if (orb.look == "humanoid") "Humanoid" else "Orb"
         val orbColour = ORB_COLOURS.firstOrNull { it.second == orbColourSetting() }?.first ?: "Custom"
         showSheet(this, palette, "Scorpion", scroll = menuScroll) {
@@ -1558,6 +1946,7 @@ class MainActivity : ComponentActivity() {
             row("Memory", "How far back in a conversation it remembers", recallName(), onClick = { openRecall() })
             section("Model")
             row("Model", "Choose, download or switch the AI that runs on this phone", model, onClick = { openModels() })
+            row("Photo model", "Looks at the photos you ask about", photoModel()?.name?.substringBefore(" (") ?: "none yet", onClick = { openPhotoModels() })
             section("Appearance")
             row("Theme", "The colours of the whole app", palette.name, onClick = { openThemes() })
             row("Mode", "Dark, light, or as the phone is set", modeName(), onClick = { openModes() })
@@ -1699,7 +2088,7 @@ class MainActivity : ComponentActivity() {
             else -> {
                 val rec = recommended(phone)
                 val best = bestFit(phone)
-                section("Built in (works with no internet)")
+                section(if (BuildConfig.STORE || store.hasBundled(builtIn())) "Built in (works with no internet)" else "To start with")
                 modelRow(builtIn(), current, null)
                 // (The built-in model is the recommended one on most phones: it is not listed twice.)
                 if (rec.file != builtIn().file || best != null) section("Recommended for this phone")
@@ -1764,7 +2153,7 @@ class MainActivity : ComponentActivity() {
             else -> "Download"
         }
         val fit = fitNote(m, phone)
-        row(m.name, (why ?: m.note) + " - " + (if (m.params.isNotEmpty()) m.params + ", " else "") + sizeText(m.bytes) + ", " + m.accuracy + (if (fit != null) " - $fit" else ""), state, onClick = {
+        row(nameOf(m), (why ?: noteOf(m)) + " - " + (if (m.params.isNotEmpty()) m.params + ", " else "") + sizeText(m.bytes) + ", " + m.accuracy + (if (fit != null) " - $fit" else ""), state, onClick = {
             when {
                 store.isInstalled(m) -> loadModel(store.fileFor(m))
                 store.hasBundled(m) -> useBuiltIn()
@@ -1773,6 +2162,13 @@ class MainActivity : ComponentActivity() {
             }
         })
     }
+
+    // The small version of the app comes with no model: there the "built in" one is a download like the others.
+    private fun comesAlong(m: ModelInfo) = !m.bundled || BuildConfig.STORE || store.hasBundled(m)
+
+    private fun nameOf(m: ModelInfo) = if (comesAlong(m)) m.name else m.name.removeSuffix(" (built in)")
+
+    private fun noteOf(m: ModelInfo) = if (comesAlong(m)) m.note else "quick and capable"
 
     private fun openThemes() {
         showSheet(this, palette, "Theme", { openMenu() }) {
@@ -2033,7 +2429,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openAbout() {
         showSheet(this, palette, "About Scorpion", { openMenu() }) {
-            note("The model runs on this phone with llama.cpp. Chats are kept only in this app, and the internet is used only to download a model you choose. Tap the orb to talk to it.")
+            note("The model runs on this phone with llama.cpp. Chats are kept only in this app, and the internet is used only to download a model you choose. Photos and documents are looked at and read on this phone too. Tap the orb to talk to it.")
             note("The orb and the humanoid are from Scorpion for desktop: the orb by Sagar Tamang (MIT licence), drawn with three.js (MIT licence).")
             note("Type: DM Serif Display, IBM Plex Sans and IBM Plex Mono (SIL Open Font Licence; the licences are in the app's fonts folder).")
             note("Version " + versionName())
@@ -2045,7 +2441,7 @@ class MainActivity : ComponentActivity() {
         val m = recommended(phone)
         AlertDialog.Builder(this)
             .setTitle("A model for your phone")
-            .setMessage("This phone has " + phone.summary + ". I recommend " + m.name + " (" + sizeText(m.bytes) + "): " + m.note + ". Download it now? Use Wi-Fi.")
+            .setMessage("This phone has " + phone.summary + ". I recommend " + nameOf(m) + " (" + sizeText(m.bytes) + "): " + noteOf(m) + ". Download it now? Use Wi-Fi.")
             .setPositiveButton("Download") { _, _ -> startDownload(m) }
             .setNeutralButton("Choose another") { _, _ -> openModels() }
             .setNegativeButton("Later", null)
@@ -2065,12 +2461,12 @@ class MainActivity : ComponentActivity() {
             return
         }
         val m = builtIn()
-        if (!store.hasBundled(m)) {
-            setStatus("No model yet: open Menu, then Models.")
-            return
-        }
         if (store.isInstalled(m)) {
             loadModel(store.fileFor(m))
+            return
+        }
+        if (!store.hasBundled(m)) {
+            setStatus("No model yet: open Menu, then Model.")
             return
         }
         modelLoading = true
@@ -2182,6 +2578,8 @@ class MainActivity : ComponentActivity() {
         orb.setBackgroundColor(0xFF05070D.toInt()) // the orb is drawn with light: it always sits on a dark panel
         styleButton(menuBtn, false)
         styleButton(micBtn, false)
+        styleButton(addBtn, false)
+        attached.setTextColor(p.accentText)
         styleButton(sendBtn, true)
         for (i in 0 until list.childCount) {
             val v = list.getChildAt(i)
@@ -2236,6 +2634,11 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val PHOTO_MARK = "[Photo] " // before a question that is about a photo
+
+        // A question that may depend on what time it is.
+        private val TIMELY = Regex("\\b(?:time|now|tonight|hours?|minutes?|clock|late|early|soon|morning|afternoon|evening|l\u00e8|kounye|heure|hora)\\b", RegexOption.IGNORE_CASE)
+
         // One for the whole app, not one for each screen: the model must never be loaded and asked at the same time.
         private val worker = Executors.newSingleThreadExecutor()
         private var firstStart = true // until the first model is loaded after the app was started (not after the screen was made anew)
@@ -2244,5 +2647,9 @@ class MainActivity : ComponentActivity() {
         private const val REQ_PICK = 2
         private const val REQ_WAKE = 3
         private const val REQ_CAMERA = 4
+        private const val REQ_PHOTO = 5
+        private const val REQ_DOCUMENT = 6
+        private const val REQ_SHOT = 7
+        private const val REQ_SHOT_ALLOWED = 8
     }
 }

@@ -4,6 +4,9 @@ Scorpion's chat, voice and orb for Android phones. The AI model runs on the phon
 
 - **Chat** with a local model, answers streaming in with their formatting, with Stop, Copy, Listen, Share and Retry.
 - **Several chats**, kept only on the phone: open, search, share or delete them (Menu → Chats). *About you* tells the model what to keep in mind; *Memory* sets how far back it reads.
+- **Sums, dates, timers and alarms** are done by the app itself (`Tools.kt`), at once and exactly, not by the model; timers and alarms go to the phone's own clock.
+- **Ask about a document** (+): PDF, Word (.docx), OpenDocument or text. A short one is read whole; from a long one the parts that fit the question are found and given to the model, and the answer names the pages. Scanned PDFs have no text and cannot be read.
+- **Ask about a photo** (+): needs a second model that can see, a one-time download (SmolVLM2, 0.5 GB, or Qwen3-VL 2B, 1.6 GB; both Apache 2.0). It and the chat model take turns in the memory.
 - **Ask Scorpion** from other apps: share text to it, or select text and choose Ask Scorpion.
 - **Voice**: tap the orb or Talk to speak; answers can be read aloud with the phone's own voice.
 - **Models** (Menu → Models): Qwen3 4B (2.5 GB, best answers for phones with 8 GB or more), Qwen3 1.7B, Qwen2.5 1.5B, or any `.gguf` file on the phone.
@@ -13,6 +16,8 @@ Scorpion's chat, voice and orb for Android phones. The AI model runs on the phon
 The APK is built by GitHub Actions (`.github/workflows/android.yml`): every push makes a downloadable build artifact, and a tag like `android-v0.1.0` publishes it as a GitHub release. To build on your own computer you need JDK 17, the Android SDK (platform 35) and Gradle 8.14: `gradle assembleDebug`.
 
 Written for a POCO X6 5G (Snapdragon 7s Gen 2, 12 GB). The desktop app and Scorpion OS live in the main `scorpion` repository.
+
+Each release has two APKs: `Scorpion-Android-<version>.apk` with a model inside, and `Scorpion-Android-small-<version>.apk` without one, which offers a download on its first start. Both are signed with the key of the Google Play upload (the `ANDROID_KEYSTORE_…` secrets), so that a new version installs over the one before it. Releases up to 0.1.14 each had a key of their own: those have to be removed from the phone first, which also removes their chats and models.
 
 ## The orb and the humanoid
 

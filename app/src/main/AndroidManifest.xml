@@ -4,8 +4,10 @@
     <!-- Only for downloading a model you choose (shown with its size first). Chats never leave the phone. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Only for face tracking, which is off until you turn it on in the menu; the pictures are analysed on the phone and not kept. -->
+    <!-- For face tracking, which is off until you turn it on in the menu, and for a photo you take to ask about: the pictures are analysed on the phone and not kept. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- For "set a timer" and "set an alarm": they are handed to the phone's own clock. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <queries>
@@ -32,11 +34,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Text shared from another app, or selected there: it is put in the text box, and sent only when you press Send. -->
+            <!-- Text, a photo or a document shared from another app, or selected there: it is put in the text box, and sent only when you press Send. -->
             <intent-filter android:label="Ask Scorpion">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
             </intent-filter>
             <intent-filter android:label="Ask Scorpion">
                 <action android:name="android.intent.action.PROCESS_TEXT" />
@@ -50,5 +55,16 @@
             android:name=".KokoroService"
             android:exported="false"
             android:process=":voice" />
+
+        <!-- Lets the camera app put a photo you take for a question in this app's own folder. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/files" />
+        </provider>
     </application>
 </manifest>

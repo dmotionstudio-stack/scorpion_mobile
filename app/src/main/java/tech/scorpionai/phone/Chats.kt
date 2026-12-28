@@ -36,7 +36,10 @@ class ChatStore(private val dir: File) {
     }
 
     fun save(chat: Chat) {
-        if (chat.messages.isEmpty()) return delete(chat.id)
+        if (chat.messages.isEmpty()) {
+            fileOf(chat.id).delete()
+            return
+        }
         try {
             val a = JSONArray()
             for ((r, t) in chat.messages) a.put(JSONObject().put("r", r).put("t", t))
@@ -62,6 +65,38 @@ class ChatStore(private val dir: File) {
 
     fun delete(id: Long) {
         fileOf(id).delete()
+        deleteDocument(id)
+    }
+
+    // The text of the document a conversation is about, next to it.
+    private fun documentOf(id: Long) = File(dir, "$id.doc")
+
+    fun saveDocument(id: Long, d: Document) {
+        try {
+            val a = JSONArray()
+            for ((n, t) in d.pages) a.put(JSONArray().put(n).put(t))
+            documentOf(id).writeText(JSONObject().put("name", d.name).put("pages", a).toString())
+        } catch (_: Throwable) { // no room: it is there until the app is closed
+            deleteDocument(id)
+        }
+    }
+
+    fun loadDocument(id: Long): Document? = try {
+        if (!documentOf(id).exists()) null else JSONObject(documentOf(id).readText()).let { o ->
+            val a = o.getJSONArray("pages")
+            Document(o.getString("name"), List(a.length()) { i -> a.getJSONArray(i).let { Pair(it.getInt(0), it.getString(1)) } })
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun deleteDocument(id: Long) {
+        documentOf(id).delete()
+    }
+
+    /** Takes away the documents of conversations in which nothing was said. */
+    fun tidy() {
+        dir.listFiles().orEmpty().forEach { f -> if (f.extension == "doc" && !File(dir, f.nameWithoutExtension + ".json").exists()) f.delete() }
     }
 
     fun deleteAll() {

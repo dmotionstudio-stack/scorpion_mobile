@@ -19,25 +19,47 @@ object Prompt {
         return n.toInt() + 1
     }
 
-    class Picked(val messages: List<Pair<String, String>>, /** True when the last message was too long and its middle was left out. */ val shortened: Boolean)
+    class Picked(
+        val messages: List<Pair<String, String>>,
+        /** True when the last message was too long and its middle was left out. */
+        val shortened: Boolean,
+        /** Which message of the conversation it begins with. */
+        val from: Int,
+    )
 
     /**
-     * The newest part of the conversation ([history], oldest first), up to about [recent] letters: every answer starts by reading all of it again.
+     * The part of the conversation ([history], oldest first) the model gets to read. What it read before is still in its memory as long as the
+     * beginning stays the same, and is not read again: so it goes on from the same message as the last time ([before]; -1 when there was none),
+     * until that no longer fits. Only then it starts later, with about the last [recent] letters.
+     * [extra] is room to leave for what is still added to the last message.
      * It starts with something the person said, and the two take turns: some models accept nothing else.
      */
-    fun pick(history: List<Pair<String, String>>, system: String, recent: Int): Picked {
-        val room = CONTEXT - ANSWER - SPARE - tokens(system)
+    fun pick(history: List<Pair<String, String>>, system: String, recent: Int, before: Int = -1, extra: Int = 0): Picked {
+        val room = CONTEXT - ANSWER - SPARE - tokens(system) - extra
         val turns = ArrayList<Pair<String, String>>()
-        for (m in history) {
+        val starts = ArrayList<Int>()
+        for ((i, m) in history.withIndex()) {
             val last = turns.lastOrNull()
             // Two in a row from the same side (a question that never got an answer): together they are one message.
-            if (last != null && last.first == m.first) turns[turns.size - 1] = Pair(m.first, last.second + "\n\n" + m.second) else turns.add(m)
+            if (last != null && last.first == m.first) {
+                turns[turns.size - 1] = Pair(m.first, last.second + "\n\n" + m.second)
+            } else {
+                turns.add(m)
+                starts.add(i)
+            }
         }
-        if (turns.isEmpty()) return Picked(emptyList(), false)
+        if (turns.isEmpty()) return Picked(emptyList(), false, 0)
         val (role, text) = turns.last()
         val fitted = shorten(text, room)
+        val last = Pair(role, fitted)
+        val same = starts.indexOf(before)
+        if (same >= 0 && turns[same].first == "user") {
+            val all = turns.subList(same, turns.size - 1) + last
+            if (all.sumOf { tokens(it.second) + 8 } <= room) return Picked(all, fitted.length != text.length, before)
+        }
         val picked = ArrayList<Pair<String, String>>()
-        picked.add(Pair(role, fitted))
+        picked.add(last)
+        var from = turns.size - 1
         var letters = fitted.length
         var used = tokens(fitted)
         for (i in turns.size - 2 downTo 0) {
@@ -45,9 +67,13 @@ object Prompt {
             used += tokens(turns[i].second) + 8
             if (letters > recent || used > room) break
             picked.add(0, turns[i])
+            from = i
         }
-        while (picked.size > 1 && picked.first().first != "user") picked.removeAt(0)
-        return Picked(picked, fitted.length != text.length)
+        while (picked.size > 1 && picked.first().first != "user") {
+            picked.removeAt(0)
+            from++
+        }
+        return Picked(picked, fitted.length != text.length, starts[from])
     }
 
     /** A text that fits in [room] tokens: its beginning and its end (where the question mostly is), without the middle. */

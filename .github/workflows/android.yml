@@ -102,8 +102,25 @@ jobs:
           echo "name=$v" >> "$GITHUB_OUTPUT"
           echo "code=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
 
+      # The same key as the Google Play upload (see android-play.yml), so that a new version installs over the one before it. Without the secrets
+      # the build makes a key of its own, and the version before it has to be removed from the phone first.
+      - name: The signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/upload.jks"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/upload.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning title=A key of its own::ANDROID_KEYSTORE_B64 is not set: this APK cannot be installed over another version"
+          fi
+
       - name: Build the APK
         id: build
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set +e
           true
@@ -115,11 +132,38 @@ jobs:
             grep -E '^e: |error:|What went wrong|Could not|Execution failed|FAILURE|requires|Dependency' -A5 build.log | head -60 | while IFS= read -r line; do echo "::error::${line:0:300}"; done
             exit "$code"
           fi
-
-      - name: Name the APK
-        run: |
           mkdir -p out
-          cp app/build/outputs/apk/debug/app-debug.apk "out/Scorpion-Android-${{ steps.ver.outputs.name }}.apk"
+          mv app/build/outputs/apk/debug/app-debug.apk "out/Scorpion-Android-${{ steps.ver.outputs.name }}.apk"
+
+      # The same app without the model inside: a small download, which offers to fetch a model on its first start.
+      - name: Build the small APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mv app/src/main/assets/models "$RUNNER_TEMP/models"
+          code=0
+          gradle --no-daemon --console=plain assembleDebug -PappVersion="${{ steps.ver.outputs.name }}" -PappCode="${{ steps.ver.outputs.code }}" || code=$?
+          mv "$RUNNER_TEMP/models" app/src/main/assets/models # (it is cached at the end of the run)
+          [ "$code" = 0 ] || exit "$code"
+          mv app/build/outputs/apk/debug/app-debug.apk "out/Scorpion-Android-small-${{ steps.ver.outputs.name }}.apk"
+
+      - name: Check the two APKs
+        run: |
+          big="out/Scorpion-Android-${{ steps.ver.outputs.name }}.apk"
+          small="out/Scorpion-Android-small-${{ steps.ver.outputs.name }}.apk"
+          unzip -l "$big" | grep -q 'assets/models/.*gguf' || { echo "::error::the model is not in the full APK"; exit 1; }
+          if unzip -l "$small" | grep -q 'gguf'; then echo "::error::there is a model in the small APK"; exit 1; fi
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)"
+          one="$("$signer" verify --print-certs "$big" | grep -m1 'SHA-256')"
+          two="$("$signer" verify --print-certs "$small" | grep -m1 'SHA-256')"
+          echo "::notice title=Signed with::$one"
+          [ -n "$one" ] && [ "$one" = "$two" ] || { echo "::error::the two APKs are not signed with the same key"; exit 1; }
+
+      - name: Checksums
+        run: |
+          ls -l out
           sha256sum out/*.apk | tee out/SHA256SUMS-android
 
       - uses: actions/upload-artifact@v4
@@ -133,7 +177,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" out/* --title "Scorpion for Android ${{ steps.ver.outputs.name }}" --prerelease \
-            --notes "Scorpion for Android (test build): the AI model runs on the phone. Install the .apk (allow installs from this source when the phone asks), open the app, then Menu > Models to download a model once."
+            --notes "Scorpion for Android (test build): the AI model runs on the phone. Install the .apk (allow installs from this source when the phone asks) and open the app. Scorpion-Android-small is the same app without the built-in model: a much smaller download, which offers to fetch a model on its first start."
 
       # A GitHub release holds files up to 2 GB; the website's downloads come from Cloudflare R2, which has no such limit. The APK goes first and
       # android/latest.json last, so the site never points at a file that is not there yet (scorpionai.tech/android).

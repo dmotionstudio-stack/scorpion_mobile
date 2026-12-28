@@ -22,6 +22,7 @@ object SpeechText {
     fun english(text: String): String {
         var s = text
         s = s.replace("e.g.", "for example").replace("i.e.", "that is").replace("vs.", "versus").replace("etc.", "and so on")
+        s = s.replace(" \u00d7 ", " times ").replace(" \u00f7 ", " divided by ").replace(" = ", " equals ").replace(Regex("(?<=\\d) \\+ (?=\\d)"), " plus ").replace(Regex("(?<=\\d\\)?) - (?=\\d)"), " minus ").replace("\u221a", "the square root of ").replace("\u00b2", " squared").replace("\u00b3", " cubed")
         s = s.replace("&", " and ").replace(Regex("(?<=\\d)\\s*%"), " percent")
         s = s.replace(Regex("\\(([^)]{0,60})\\)"), ", $1,")
         s = s.replace(Regex("\\s[-\\u2013\\u2014]\\s"), ", ").replace("\u2014", ", ")

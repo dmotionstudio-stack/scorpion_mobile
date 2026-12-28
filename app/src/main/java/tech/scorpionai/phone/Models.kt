@@ -142,9 +142,9 @@ val CATALOG = ALL_MODELS.filter { !BuildConfig.STORE || !it.uncensored }
 
 fun sizeText(bytes: Long): String = if (bytes >= 1_000_000_000L) "%.1f GB".format(bytes / 1e9) else "%d MB".format(bytes / 1_000_000L)
 
-class ModelStore(private val context: Context) {
+class ModelStore(private val context: Context, private val folder: String = "models") {
     val dir: File
-        get() = (context.getExternalFilesDir("models") ?: File(context.filesDir, "models")).also { it.mkdirs() }
+        get() = (context.getExternalFilesDir(folder) ?: File(context.filesDir, folder)).also { it.mkdirs() }
 
     fun fileFor(m: ModelInfo) = File(dir, m.file)
 

@@ -73,8 +73,9 @@ class IntroPanel(context: Context, private val p: Palette, private val whenClose
     private val cards = listOf(
         "Private by design" to "Scorpion runs an AI model on this phone. What you say stays here, and once a model is installed it works with no internet at all.",
         "Talk to it" to "Tap the orb and speak, or turn on Always listening in the menu and say \"Hey Scorpion\". Answers can be read aloud while they are being written.",
+        "Photos, documents, timers" to "Press + to ask about a photo or a PDF. Say \"set a timer for 10 minutes\", or ask a sum or a date: those answers are exact, and come at once.",
         "An orb, or a humanoid" to "In the menu, Orb look switches between a 3D orb and a glowing humanoid, and Orb screen makes it fill the whole phone.",
-        "Choose your model" to "A model comes built in. In the menu, Model lets you download larger, more accurate ones (use Wi-Fi), sorted by size, accuracy, speed and more. Bigger models answer better but more slowly.",
+        "Choose your model" to "In the menu, Model lets you download larger, more accurate ones (use Wi-Fi), sorted by size, accuracy, speed and more. Bigger models answer better but more slowly.",
         "Make it yours" to "Six colour themes, the colour of the orb, the voice and its speed, and the welcome animation are all in the menu.",
     )
 

@@ -41,6 +41,11 @@ android {
     if (playBundle) assetPacks += listOf(":voicepack", ":modelpack")
 
     buildTypes {
+        // The key of the Google Play upload signs this one too, when the build has it: a new version then installs over the one before it, and
+        // chats and models stay. (Without it every build computer makes a key of its own, and the old version has to be removed first.)
+        debug {
+            signingConfigs.findByName("upload")?.let { signingConfig = it }
+        }
         release {
             isMinifyEnabled = false
             signingConfigs.findByName("upload")?.let { signingConfig = it }
@@ -67,7 +72,7 @@ android {
 
 dependencies {
     // llama.cpp for Android (Kotlin bindings): runs GGUF models on the phone itself.
-    implementation("com.llamatik:core:2.5.2")
+    implementation("com.llamatik:core:2.6.0")
 
     // Face tracking: the camera (CameraX, which needs an activity that is a lifecycle owner) and the phone-side face detector (ML Kit, model inside the app).
     implementation("androidx.activity:activity:1.12.3")
@@ -85,6 +90,11 @@ dependencies {
 
     // Google Play Asset Delivery: reads the built-in model that Google Play downloads after the install (Google Play build).
     implementation("com.google.android.play:asset-delivery:2.3.0")
+
+    // Reads the text of a PDF.
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // Hands the camera app a place for a photo (FileProvider).
+    implementation("androidx.core:core:1.16.0")
 
     // The tests of the spoken text (gradle testDebugUnitTest).
     testImplementation("junit:junit:4.13.2")

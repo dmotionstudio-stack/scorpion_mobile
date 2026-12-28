@@ -4,6 +4,8 @@
 #
 #   copy-to-r2.sh <version> <folder with Scorpion-Android-<version>.apk and SHA256SUMS-android>
 #
+# When the folder also has Scorpion-Android-small-<version>.apk (the app without the built-in model; releases up to 0.1.14 have none), it goes along.
+#
 # Needs R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY and R2_BUCKET in the environment (the workflows set them from the repository secrets).
 # Spaces and line breaks around a secret (they come with a copy and paste) are taken away first: one of them in the account ID made the address invalid.
 # When an upload fails, the tool's own message is shown as an error on the run page (it never holds a secret).
@@ -11,6 +13,7 @@ set -u
 v="$1"
 dir="$2"
 f="Scorpion-Android-$v.apk"
+s="Scorpion-Android-small-$v.apk"
 
 trim() { printf "%s" "$1" | tr -d "[:space:]"; }
 export AWS_ACCESS_KEY_ID="$(trim "${R2_ACCESS_KEY_ID:-}")"
@@ -38,6 +41,11 @@ bytes=$(stat -c %s "$dir/$f")
 sha=$(sha256sum "$dir/$f" | cut -d' ' -f1)
 r2 "$dir/$f" "s3://$R2_BUCKET/android/$v/$f"
 r2 "$dir/SHA256SUMS-android" "s3://$R2_BUCKET/android/$v/SHA256SUMS-android"
-printf '{"version":"%s","file":"%s","bytes":%s,"sha256":"%s","date":"%s"}\n' "$v" "$f" "$bytes" "$sha" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /tmp/latest.json
+small=""
+if [ -f "$dir/$s" ]; then
+  r2 "$dir/$s" "s3://$R2_BUCKET/android/$v/$s"
+  small=",\"small\":{\"file\":\"$s\",\"bytes\":$(stat -c %s "$dir/$s"),\"sha256\":\"$(sha256sum "$dir/$s" | cut -d' ' -f1)\"}"
+fi
+printf '{"version":"%s","file":"%s","bytes":%s,"sha256":"%s"%s,"date":"%s"}\n' "$v" "$f" "$bytes" "$sha" "$small" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > /tmp/latest.json
 r2 /tmp/latest.json "s3://$R2_BUCKET/android/latest.json" --content-type application/json
 echo "::notice title=R2 copy::Copied $f to R2: scorpionai.tech/android now offers $v."
